@@ -80,6 +80,25 @@ export class HealthService {
         };
       }
 
+      let body: unknown;
+      try {
+        body = await res.json();
+      } catch {
+        return {
+          status: 'degraded',
+          latency: Date.now() - start,
+          message: 'Horizon responded with invalid JSON',
+        };
+      }
+
+      if (!this.isHorizonRoot(body)) {
+        return {
+          status: 'degraded',
+          latency: Date.now() - start,
+          message: 'Response is not a Horizon root document',
+        };
+      }
+
       return { status: 'healthy', latency: Date.now() - start };
     } catch (err) {
       return {
@@ -88,5 +107,13 @@ export class HealthService {
         message: err instanceof Error ? err.message : 'Stellar Horizon unreachable',
       };
     }
+  }
+
+  private isHorizonRoot(body: unknown): boolean {
+    return (
+      typeof body === 'object' &&
+      body !== null &&
+      typeof (body as Record<string, unknown>).horizon_version === 'string'
+    );
   }
 }
