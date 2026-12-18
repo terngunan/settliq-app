@@ -1,6 +1,7 @@
 import {
   Controller,
   Delete,
+  Header,
   HttpCode,
   HttpStatus,
   Post,
@@ -30,6 +31,7 @@ export class MerchantApiKeyController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: 'Generate a new API key for the authenticated merchant' })
   @ApiResponse({ status: 201, description: 'API key generated. The full key is returned only once.' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
@@ -40,6 +42,7 @@ export class MerchantApiKeyController {
 
   @Post('rotate')
   @HttpCode(HttpStatus.CREATED)
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Rotate the merchant API key',
     description:
