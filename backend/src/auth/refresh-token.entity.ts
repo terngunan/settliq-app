@@ -9,7 +9,7 @@ export class RefreshToken {
   @Column({ unique: true })
   tokenHash: string;
 
-  @Column()
+  @Column({ type: 'uuid' })
   merchantId: string;
 
   @ManyToOne(() => Merchant, { onDelete: 'CASCADE' })
@@ -17,4 +17,7 @@ export class RefreshToken {
 
   @Column()
   expiresAt: Date;
+
+  @Column({ type: 'timestamp', nullable: true })
+  revokedAt: Date | null;
 }

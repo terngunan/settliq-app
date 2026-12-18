@@ -17,6 +17,11 @@ const MAX_ADMINS: u32 = 10;
 const THRESHOLD: u32 = 2;
 const EXPIRY_SECONDS: u64 = 24 * 60 * 60; // 24 hours
 
+/// Maximum allowed length of a proposal's `operation` string.
+const MAX_OPERATION_LEN: u32 = 64;
+/// Maximum allowed length of a proposal's `args` payload, in bytes.
+const MAX_ARGS_LEN: u32 = 1024;
+
 /// TTL extension parameters for persistent `DataKey::Proposal` entries.
 ///
 /// Persistent entries are archived once their TTL lapses. Active governance
@@ -125,6 +130,12 @@ impl MultisigAdminContract {
         if operation.len() == 0 {
             panic!("operation must not be empty");
         }
+        if operation.len() > MAX_OPERATION_LEN {
+            panic!("operation exceeds maximum length of 64");
+        }
+        if args.len() > MAX_ARGS_LEN {
+            panic!("args exceeds maximum length of 1024 bytes");
+        }
 
         let mut next_id: u64 = env.storage().instance().get(&DataKey::NextProposalId).unwrap_or(0);
         let proposal_id = next_id;
@@ -226,41 +237,6 @@ impl MultisigAdminContract {
         );
     }
 
-    /// Reject a proposal to prevent it from being executed. Admin only. (#91)
-    /// Once rejected, a proposal cannot be approved or executed.
-    pub fn reject_proposal(env: Env, caller: Address, proposal_id: u64) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
+   
 
-        let key = DataKey::Proposal(proposal_id);
-        let mut proposal: Proposal = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .expect("proposal not found");
-
-        if proposal.executed {
-            panic!("proposal already executed");
-        }
-        if proposal.rejected {
-            panic!("proposal already rejected");
-        }
-
-        proposal.rejected = true;
-        env.events().publish(
-            ("MULTISIG", "proposal_rejected"),
-            ProposalRejectedEvent {
-                proposal_id,
-                rejecter: caller,
-            },
-        );
-        env.storage().persistent().set(&key, &proposal);
-    }
-
-    /// Removes an expired, never-executed proposal from persistent storage.
-    ///
-    /// Permissionless: expiry is objectively checkable on-chain via
-    /// `env.ledger().timestamp() > proposal.expires_at`, matching the check
-    /// used by `approve`/
-
-/* … truncated 135 chars — edit only what you need near the top … */
+/* … truncated 1308 chars — edit only what you need near the top … */

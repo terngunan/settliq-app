@@ -48,6 +48,7 @@ rustup target add wasm32v1-none
 make build              # debug build of all contracts
 make build-optimised    # release build + wasm-opt -Oz
 make check-wasm-size    # enforce the 64 KB per-contract WASM limit
+make fmt-check          # cargo fmt --check (same gate as CI's fmt job)
 make test               # cargo test across the workspace
 ```
 

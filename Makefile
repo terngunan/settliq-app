@@ -1,7 +1,7 @@
 CONTRACTS_DIR := settliq_contracts
 BACKEND_DIR := backend
 
-.PHONY: build build-optimised check-wasm-size test backend-install backend-build backend-test test-all
+.PHONY: build build-optimised check-wasm-size fmt-check test backend-install backend-build backend-test test-all
 
 build:
 	cd $(CONTRACTS_DIR) && cargo build --target wasm32-unknown-unknown --release
@@ -21,6 +21,9 @@ backend-build:
 
 backend-test:
 	cd $(BACKEND_DIR) && pnpm test
+
+fmt-check:
+	cd $(CONTRACTS_DIR) && cargo fmt --all -- --check
 
 test:
 	cd $(CONTRACTS_DIR) && cargo test

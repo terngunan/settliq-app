@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { Merchant, MerchantStatus } from '../merchants/entities/merchant.entity';
@@ -45,6 +45,7 @@ export class AuthService {
     @InjectRepository(RefreshToken)
     private readonly refreshTokenRepo: Repository<RefreshToken>,
     private readonly jwtService: JwtService,
+    private readonly dataSource: DataSource,
   ) {}
 
   async register(dto: RegisterDto): Promise<AuthTokenResponseDto> {
@@ -52,23 +53,47 @@ export class AuthService {
     if (existing) throw new ConflictException('Email already registered');
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
-    const merchant = this.merchantsRepo.create({
-      email: dto.email,
-      passwordHash,
-      name: dto.name,
-      status: MerchantStatus.PENDING,
-    });
 
-    let saved: Merchant;
+    // Persist the merchant and its initial refresh credential within a single
+    // transaction so a session persistence failure rolls back the merchant
+    // creation. This keeps registration atomic: the email is never claimed
+    // without a usable session, and a retry after a transient failure will
+    // not hit a duplicate-merchant conflict.
+    let merchant: Merchant;
+    let rawRefreshToken: string;
     try {
-      saved = await this.merchantsRepo.save(merchant);
+      const result = await this.dataSource.transaction(async (manager) => {
+        const merchantsRepo = manager.getRepository(Merchant);
+        const refreshTokenRepo = manager.getRepository(RefreshToken);
+
+        const merchant = merchantsRepo.create({
+          email: dto.email,
+          passwordHash,
+          name: dto.name,
+          status: MerchantStatus.PENDING,
+        });
+        const saved = await merchantsRepo.save(merchant);
+
+        const rawRefreshToken = crypto.randomBytes(32).toString('hex');
+        const refreshToken = refreshTokenRepo.create({
+          tokenHash: this.hashToken(rawRefreshToken),
+          merchant: saved,
+          expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
+        });
+        await refreshTokenRepo.save(refreshToken);
+
+        return { merchant: saved, rawRefreshToken };
+      });
+      merchant = result.merchant;
+      rawRefreshToken = result.rawRefreshToken;
     } catch (error) {
       if (this.isEmailUniqueViolation(error)) {
         throw new ConflictException('Email already registered');
       }
       throw error;
     }
-    return this.issueTokenPair(saved);
+
+    return this.buildTokenResponse(merchant, rawRefreshToken);
   }
 
   /**
@@ -96,6 +121,10 @@ export class AuthService {
 
     const valid = await bcrypt.compare(dto.password, merchant.passwordHash);
     if (!valid) throw new UnauthorizedException('Invalid credentials');
+
+    if (merchant.status !== MerchantStatus.ACTIVE) {
+      throw new UnauthorizedException('Merchant account is suspended or pending approval');
+    }
 
     return this.issueTokenPair(merchant);
   }
@@ -152,24 +181,29 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(newPassword, 12);
 
-    // Atomic consume: only apply the new hash and clear the token when the
-    // stored token still matches. A concurrent request that already consumed
-    // the token will match zero rows here.
-    const result = await this.merchantsRepo
-      .createQueryBuilder()
-      .update(Merchant)
-      .set({
-        passwordHash,
-        passwordResetToken: null,
-        passwordResetExpiry: null,
-      })
-      .where('id = :id', { id: merchant.id })
-      .andWhere('passwordResetToken = :tokenHash', { tokenHash })
-      .execute();
+    // Atomic consume and session revocation in one transaction: only apply the
+    // new hash and clear the token when the stored token still matches, then
+    // revoke every refresh token for the merchant. A concurrent request that
+    // already consumed the token will match zero rows and roll back.
+    await this.merchantsRepo.manager.transaction(async (manager) => {
+      const result = await manager
+        .createQueryBuilder()
+        .update(Merchant)
+        .set({
+          passwordHash,
+          passwordResetToken: null,
+          passwordResetExpiry: null,
+        })
+        .where('id = :id', { id: merchant.id })
+        .andWhere('passwordResetToken = :tokenHash', { tokenHash })
+        .execute();
 
-    if (!result.affected) {
-      throw new BadRequestException('Invalid or expired password reset token');
-    }
+      if (!result.affected) {
+        throw new BadRequestException('Invalid or expired password reset token');
+      }
+
+      await manager.delete(RefreshToken, { merchantId: merchant.id });
+    });
   }
 
   /**
