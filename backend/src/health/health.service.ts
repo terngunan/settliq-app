@@ -48,8 +48,20 @@ export class HealthService {
 
   async checkDatabase(): Promise<ComponentHealth> {
     const start = Date.now();
+    const timeoutMs = this.config.get<number>('DB_HEALTH_TIMEOUT_MS', 3000);
+    let timer: NodeJS.Timeout | undefined;
+
     try {
-      await this.dataSource.query('SELECT 1');
+      // Bounds pool acquisition and query execution together.
+      await Promise.race([
+        this.dataSource.query('SELECT 1'),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Database probe timed out after ${timeoutMs}ms`)),
+            timeoutMs,
+          );
+        }),
+      ]);
       return { status: 'healthy', latency: Date.now() - start };
     } catch (err) {
       return {
@@ -57,6 +69,8 @@ export class HealthService {
         latency: Date.now() - start,
         message: err instanceof Error ? err.message : 'Database unreachable',
       };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
