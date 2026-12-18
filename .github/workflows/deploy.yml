@@ -151,6 +151,42 @@ jobs:
           DEPLOY_SECRET: ${{ secrets.TESTNET_DEPLOY_SECRET }}
         run: echo "$DEPLOY_SECRET" | stellar keys add deployer --secret-key
 
+      - name: Preflight registry override
+        env:
+          REGISTRY_ADDRESS: ${{ vars.TESTNET_REGISTRY_ADDRESS }}
+        run: |
+          set -euo pipefail
+          # Unset means payment_escrow gets the merchant_registry deployed in
+          # this run, so there is nothing external to check.
+          if [ -z "$REGISTRY_ADDRESS" ]; then
+            echo "REGISTRY_ADDRESS unset; payment_escrow will use the merchant_registry deployed in this run"
+            exit 0
+          fi
+          if [[ ! "$REGISTRY_ADDRESS" =~ ^C[A-Z2-7]{55}$ ]]; then
+            echo "::error::REGISTRY_ADDRESS '$REGISTRY_ADDRESS' is not a contract address"
+            exit 1
+          fi
+          if ! stellar contract fetch --id "$REGISTRY_ADDRESS" --network testnet \
+            --out-file "$RUNNER_TEMP/registry.wasm" >/dev/null 2>&1; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS is not a deployed contract on testnet"
+            exit 1
+          fi
+          # Read-only simulations (--send=no): nothing is submitted on-chain.
+          if ! count=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network testnet --send=no -- merchant_count 2>/dev/null) \
+            || [[ ! "$count" =~ ^[0-9]+$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose merchant_count() -> u32; not a merchant_registry"
+            exit 1
+          fi
+          deployer=$(stellar keys address deployer)
+          if ! approved=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network testnet --send=no -- is_approved --merchant "$deployer" 2>/dev/null) \
+            || [[ ! "$approved" =~ ^(true|false)$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose is_approved(merchant) -> bool"
+            exit 1
+          fi
+          echo "REGISTRY_ADDRESS $REGISTRY_ADDRESS is a compatible merchant_registry ($count merchants)"
+
       - name: Deploy contracts to testnet
         id: deploy
         env:
@@ -463,6 +499,42 @@ jobs:
         env:
           DEPLOY_SECRET: ${{ secrets.MAINNET_DEPLOY_SECRET }}
         run: echo "$DEPLOY_SECRET" | stellar keys add deployer --secret-key
+
+      - name: Preflight registry override
+        env:
+          REGISTRY_ADDRESS: ${{ vars.MAINNET_REGISTRY_ADDRESS }}
+        run: |
+          set -euo pipefail
+          # Unset means payment_escrow gets the merchant_registry deployed in
+          # this run, so there is nothing external to check.
+          if [ -z "$REGISTRY_ADDRESS" ]; then
+            echo "REGISTRY_ADDRESS unset; payment_escrow will use the merchant_registry deployed in this run"
+            exit 0
+          fi
+          if [[ ! "$REGISTRY_ADDRESS" =~ ^C[A-Z2-7]{55}$ ]]; then
+            echo "::error::REGISTRY_ADDRESS '$REGISTRY_ADDRESS' is not a contract address"
+            exit 1
+          fi
+          if ! stellar contract fetch --id "$REGISTRY_ADDRESS" --network mainnet \
+            --out-file "$RUNNER_TEMP/registry.wasm" >/dev/null 2>&1; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS is not a deployed contract on mainnet"
+            exit 1
+          fi
+          # Read-only simulations (--send=no): nothing is submitted on-chain.
+          if ! count=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network mainnet --send=no -- merchant_count 2>/dev/null) \
+            || [[ ! "$count" =~ ^[0-9]+$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose merchant_count() -> u32; not a merchant_registry"
+            exit 1
+          fi
+          deployer=$(stellar keys address deployer)
+          if ! approved=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network mainnet --send=no -- is_approved --merchant "$deployer" 2>/dev/null) \
+            || [[ ! "$approved" =~ ^(true|false)$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose is_approved(merchant) -> bool"
+            exit 1
+          fi
+          echo "REGISTRY_ADDRESS $REGISTRY_ADDRESS is a compatible merchant_registry ($count merchants)"
 
       - name: Deploy contracts to mainnet
         id: deploy
