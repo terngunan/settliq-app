@@ -46,6 +46,41 @@ export class HealthService {
     };
   }
 
+  /**
+   * Traffic-eligibility check used by the readiness probe.
+   *
+   * Policy: only the database is a readiness dependency. A request cannot be
+   * served without it. Stellar Horizon is an external service; if it is down,
+   * the instance can still serve most traffic, so it is reported by the admin
+   * report but does not remove the instance from rotation.
+   *
+   * The check is bounded by HEALTH_READINESS_TIMEOUT_MS so a hung database
+   * connection cannot stall the probe past the orchestrator's timeout.
+   */
+  async checkReadiness(): Promise<{ ready: boolean; database: ComponentHealth }> {
+    const timeoutMs = this.config.get<number>('HEALTH_READINESS_TIMEOUT_MS', 2000);
+    let timer: NodeJS.Timeout | undefined;
+
+    const timeout = new Promise<ComponentHealth>((resolve) => {
+      timer = setTimeout(
+        () =>
+          resolve({
+            status: 'down',
+            latency: timeoutMs,
+            message: `Database check exceeded ${timeoutMs}ms`,
+          }),
+        timeoutMs,
+      );
+    });
+
+    try {
+      const database = await Promise.race([this.checkDatabase(), timeout]);
+      return { ready: database.status === 'healthy', database };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async checkDatabase(): Promise<ComponentHealth> {
     const start = Date.now();
     try {
