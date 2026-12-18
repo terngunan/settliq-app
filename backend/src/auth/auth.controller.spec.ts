@@ -31,12 +31,15 @@ function makeTokenResponse() {
 
 describe('AuthController', () => {
   let controller: AuthController;
-  let authService: jest.Mocked<Pick<AuthService, 'register' | 'login'>>;
+  let authService: jest.Mocked<
+    Pick<AuthService, 'register' | 'login' | 'resetPassword'>
+  >;
 
   beforeEach(async () => {
     authService = {
       register: jest.fn(),
       login: jest.fn(),
+      resetPassword: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -95,6 +98,34 @@ describe('AuthController', () => {
       authService.login.mockRejectedValue(new Error('unauthorized'));
 
       await expect(controller.login(dto)).rejects.toThrow('unauthorized');
+    });
+  });
+
+  // ── resetPassword ─────────────────────────────────────────────────────
+
+  describe('resetPassword', () => {
+    const dto = {
+      token: 'reset-token',
+      password: 'NewSecurePass123!',
+    };
+
+    it('passes the documented password field to authService.resetPassword', async () => {
+      authService.resetPassword.mockResolvedValue(undefined);
+
+      await controller.resetPassword(dto);
+
+      expect(authService.resetPassword).toHaveBeenCalledWith(
+        dto.token,
+        dto.password,
+      );
+    });
+
+    it('propagates errors thrown by authService.resetPassword', async () => {
+      authService.resetPassword.mockRejectedValue(new Error('invalid token'));
+
+      await expect(controller.resetPassword(dto)).rejects.toThrow(
+        'invalid token',
+      );
     });
   });
 });

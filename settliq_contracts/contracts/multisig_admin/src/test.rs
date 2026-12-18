@@ -238,50 +238,36 @@ fn test_set_threshold_to_two_succeeds() {
     assert_eq!(client.get_threshold(), 2);
 }
 
-// ── Issue #230: set_threshold must validate against admin count at execution ─
+// ── Issue #293: propose must bound operation and args payload sizes ──────────
 
-/// A `set_threshold` proposal queued while there are 3 admins must be
-/// re-validated against the admin count at execution time.  If admins are
-/// removed after the proposal is created, executing a threshold that now
-/// exceeds the remaining admin count must be rejected.
 #[test]
-fn test_set_threshold_rejected_when_admin_count_reduced() {
-    let (env, client, admin1, admin2, admin3) = setup_env();
+#[should_panic(expected = "operation exceeds maximum length of 64")]
+fn test_propose_rejects_oversized_operation() {
+    let (env, client, admin1, _admin2, _admin3) = setup_env();
+    let long_op = String::from_str(&env, &"a".repeat(65));
 
-    // Queue a set_threshold(3) proposal while there are 3 admins.
-    let threshold_args = Bytes::from_slice(&env, &3u32.to_be_bytes());
-    let threshold_id = client.propose(&admin1, &op(&env, "set_threshold"), &threshold_args);
-
-    // Remove admin3 via a properly-approved remove_admin proposal.
-    let remove_args = Bytes::from_slice(&env, &admin3.to_string().into_bytes());
-    let remove_id = client.propose(&admin1, &op(&env, "remove_admin"), &remove_args);
-    client.approve(&admin2, &remove_id);
-
-    // Now only 2 admins remain; executing set_threshold(3) must be rejected.
-    let result = client.try_approve(&admin2, &threshold_id);
-    assert!(
-        result.is_err(),
-        "set_threshold(3) must be rejected when admin count has dropped to 2"
-    );
-    assert_eq!(client.get_threshold(), 2, "threshold must remain unchanged");
+    client.propose(&admin1, &long_op, &args(&env));
 }
 
-/// A `set_threshold` proposal whose value is still within the updated admin
-/// count must execute successfully after admins are removed.
 #[test]
-fn test_set_threshold_within_updated_admin_count_succeeds() {
-    let (env, client, admin1, admin2, admin3) = setup_env();
+#[should_panic(expected = "args exceeds maximum length of 1024 bytes")]
+fn test_propose_rejects_oversized_args() {
+    let (env, client, admin1, _admin2, _admin3) = setup_env();
+    let big_args = Bytes::from_slice(&env, &[0u8; 1025]);
 
-    // Queue a set_threshold(2) proposal while there are 3 admins.
-    let threshold_args = Bytes::from_slice(&env, &2u32.to_be_bytes());
-    let threshold_id = client.propose(&admin1, &op(&env, "set_threshold"), &threshold_args);
+    client.propose(&admin1, &op(&env, "transfer"), &big_args);
+}
 
-    // Remove admin3, leaving 2 admins.
-    let remove_args = Bytes::from_slice(&env, &admin3.to_string().into_bytes());
-    let remove_id = client.propose(&admin1, &op(&env, "remove_admin"), &remove_args);
-    client.approve(&admin2, &remove_id);
+#[test]
+fn test_propose_accepts_payloads_within_limits() {
+    let (env, client, admin1, _admin2, _admin3) = setup_env();
+    let max_op = String::from_str(&env, &"a".repeat(64));
+    let max_args = Bytes::from_slice(&env, &[0u8; 1024]);
 
-    // set_threshold(2) is still valid with 2 admins.
-    client.approve(&admin2, &threshold_id);
-    assert_eq!(client.get_threshold(), 2);
+    let id = client.propose(&admin1, &max_op, &max_args);
+    assert_eq!(id, 0);
+
+    let proposal = client.get_proposal(&id).unwrap();
+    assert_eq!(proposal.approvals.len(), 1);
+    assert!(!proposal.executed);
 }

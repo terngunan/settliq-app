@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { Merchant, MerchantStatus } from '../merchants/entities/merchant.entity';
@@ -42,6 +42,7 @@ export class AuthService {
     @InjectRepository(RefreshToken)
     private readonly refreshTokenRepo: Repository<RefreshToken>,
     private readonly jwtService: JwtService,
+    private readonly dataSource: DataSource,
   ) {}
 
   async register(dto: RegisterDto): Promise<AuthTokenResponseDto> {
@@ -49,15 +50,38 @@ export class AuthService {
     if (existing) throw new ConflictException('Email already registered');
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
-    const merchant = this.merchantsRepo.create({
-      email: dto.email,
-      passwordHash,
-      name: dto.name,
-      status: MerchantStatus.PENDING,
-    });
 
-    const saved = await this.merchantsRepo.save(merchant);
-    return this.issueTokenPair(saved);
+    // Persist the merchant and its initial refresh credential within a single
+    // transaction so a session persistence failure rolls back the merchant
+    // creation. This keeps registration atomic: the email is never claimed
+    // without a usable session, and a retry after a transient failure will
+    // not hit a duplicate-merchant conflict.
+    const { merchant, rawRefreshToken } = await this.dataSource.transaction(
+      async (manager) => {
+        const merchantsRepo = manager.getRepository(Merchant);
+        const refreshTokenRepo = manager.getRepository(RefreshToken);
+
+        const merchant = merchantsRepo.create({
+          email: dto.email,
+          passwordHash,
+          name: dto.name,
+          status: MerchantStatus.PENDING,
+        });
+        const saved = await merchantsRepo.save(merchant);
+
+        const rawRefreshToken = crypto.randomBytes(32).toString('hex');
+        const refreshToken = refreshTokenRepo.create({
+          tokenHash: this.hashToken(rawRefreshToken),
+          merchant: saved,
+          expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
+        });
+        await refreshTokenRepo.save(refreshToken);
+
+        return { merchant: saved, rawRefreshToken };
+      },
+    );
+
+    return this.buildTokenResponse(merchant, rawRefreshToken);
   }
 
   async login(dto: LoginDto): Promise<AuthTokenResponseDto> {
