@@ -67,6 +67,10 @@ export class AuthService {
     const valid = await bcrypt.compare(dto.password, merchant.passwordHash);
     if (!valid) throw new UnauthorizedException('Invalid credentials');
 
+    if (merchant.status !== MerchantStatus.ACTIVE) {
+      throw new UnauthorizedException('Merchant account is suspended or pending approval');
+    }
+
     return this.issueTokenPair(merchant);
   }
 
@@ -222,21 +226,6 @@ export class AuthService {
 
   /**
    * Looks up a merchant by API key in O(1) via an indexed SHA-256 lookup hash,
-   * then verifies the bcrypt hash on only that one candidate record.
    *
-   * The previous implementation scanned every merchant with an API key and ran
-   * bcrypt.compare sequentially (~250ms × N), making it trivially exploitable
-   * as a DoS vector: a single unauthenticated request with any x-api-key header
-   * would block the event loop for seconds (100 merchants → ~25 s).
-   *
-   * Requires the `apiKeyLookupHash` column (SHA-256 of the raw key) to be
-   * populated atomically alongside `apiKeyHash` when a key is issued or rotated.
-   */
-  async findMerchantByApiKey(rawKey: string): Promise<Merchant | null> {
-    const lookupHash = crypto.createHash('sha256').update(rawKey).digest('hex');
 
-    const merchant = await this.merchantsRepo.findOne({
-      where: { apiKeyLookupHash: lookupHash },
-      wi
-
-/* … truncated 73 chars — edit only what you need near the top … */
+/* … truncated 884 chars — edit only what you need near the top … */
