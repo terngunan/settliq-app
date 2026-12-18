@@ -1,10 +1,17 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, FindOptionsWhere } from 'typeorm';
+import { isISO31661Alpha2 } from 'class-validator';
 import { WaitlistEntry } from './entities/waitlist.entity';
 import { JoinWaitlistDto } from './dto/join-waitlist.dto';
 
 const REFERRAL_CODE_MAX_ATTEMPTS: number = 5;
+
+// RFC 4180: quote fields containing commas, double quotes, CR or LF; double embedded quotes.
+function escapeCsvField(value: string | number | null | undefined): string {
+  const text = value == null ? '' : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
 
 export interface ExportCsvOptions {
   dateFrom?: string;
@@ -78,16 +85,23 @@ export class WaitlistService {
   async exportCsv(options: ExportCsvOptions = {}): Promise<string> {
     const where: FindOptionsWhere<WaitlistEntry> = {};
 
-    if (options.dateFrom && options.dateTo) {
-      where.createdAt = Between(new Date(options.dateFrom), new Date(options.dateTo));
-    } else if (options.dateFrom) {
-      where.createdAt = Between(new Date(options.dateFrom), new Date());
-    } else if (options.dateTo) {
-      where.createdAt = Between(new Date(0), new Date(options.dateTo));
+    const dateFrom = options.dateFrom ? new Date(options.dateFrom) : undefined;
+    const dateTo = options.dateTo ? this.toInclusiveUpperBound(options.dateTo) : undefined;
+
+    if (dateFrom && dateTo) {
+      where.createdAt = Between(dateFrom, dateTo);
+    } else if (dateFrom) {
+      where.createdAt = Between(dateFrom, new Date());
+    } else if (dateTo) {
+      where.createdAt = Between(new Date(0), dateTo);
     }
 
     if (options.country) {
-      where.country = options.country;
+      const country = options.country.trim().toUpperCase();
+      if (!isISO31661Alpha2(country)) {
+        throw new BadRequestException('country must be an ISO 3166-1 alpha-2 code');
+      }
+      where.country = country;
     }
 
     if (!options.includeUnsubscribed) {
@@ -108,10 +122,21 @@ export class WaitlistService {
         e.country ?? '',
         e.referrals,
         e.createdAt.toISOString(),
-      ].join(','),
+      ]
+        .map(escapeCsvField)
+        .join(','),
     );
 
     return [header, ...rows].join('\n');
+  }
+
+  /** A date-only upper bound (YYYY-MM-DD) includes the whole UTC day. */
+  private toInclusiveUpperBound(value: string): Date {
+    const date = new Date(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return new Date(date.getTime() + 24 * 60 * 60 * 1000 - 1);
+    }
+    return date;
   }
 
   private generateReferralCode(): string {
