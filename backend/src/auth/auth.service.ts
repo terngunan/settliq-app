@@ -67,6 +67,10 @@ export class AuthService {
     const valid = await bcrypt.compare(dto.password, merchant.passwordHash);
     if (!valid) throw new UnauthorizedException('Invalid credentials');
 
+    if (merchant.status !== MerchantStatus.ACTIVE) {
+      throw new UnauthorizedException('Merchant account is suspended or pending approval');
+    }
+
     return this.issueTokenPair(merchant);
   }
 
@@ -122,24 +126,29 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(newPassword, 12);
 
-    // Atomic consume: only apply the new hash and clear the token when the
-    // stored token still matches. A concurrent request that already consumed
-    // the token will match zero rows here.
-    const result = await this.merchantsRepo
-      .createQueryBuilder()
-      .update(Merchant)
-      .set({
-        passwordHash,
-        passwordResetToken: null,
-        passwordResetExpiry: null,
-      })
-      .where('id = :id', { id: merchant.id })
-      .andWhere('passwordResetToken = :tokenHash', { tokenHash })
-      .execute();
+    // Atomic consume and session revocation in one transaction: only apply the
+    // new hash and clear the token when the stored token still matches, then
+    // revoke every refresh token for the merchant. A concurrent request that
+    // already consumed the token will match zero rows and roll back.
+    await this.merchantsRepo.manager.transaction(async (manager) => {
+      const result = await manager
+        .createQueryBuilder()
+        .update(Merchant)
+        .set({
+          passwordHash,
+          passwordResetToken: null,
+          passwordResetExpiry: null,
+        })
+        .where('id = :id', { id: merchant.id })
+        .andWhere('passwordResetToken = :tokenHash', { tokenHash })
+        .execute();
 
-    if (!result.affected) {
-      throw new BadRequestException('Invalid or expired password reset token');
-    }
+      if (!result.affected) {
+        throw new BadRequestException('Invalid or expired password reset token');
+      }
+
+      await manager.delete(RefreshToken, { merchantId: merchant.id });
+    });
   }
 
   /**
@@ -222,21 +231,6 @@ export class AuthService {
 
   /**
    * Looks up a merchant by API key in O(1) via an indexed SHA-256 lookup hash,
-   * then verifies the bcrypt hash on only that one candidate record.
    *
-   * The previous implementation scanned every merchant with an API key and ran
-   * bcrypt.compare sequentially (~250ms × N), making it trivially exploitable
-   * as a DoS vector: a single unauthenticated request with any x-api-key header
-   * would block the event loop for seconds (100 merchants → ~25 s).
-   *
-   * Requires the `apiKeyLookupHash` column (SHA-256 of the raw key) to be
-   * populated atomically alongside `apiKeyHash` when a key is issued or rotated.
-   */
-  async findMerchantByApiKey(rawKey: string): Promise<Merchant | null> {
-    const lookupHash = crypto.createHash('sha256').update(rawKey).digest('hex');
 
-    const merchant = await this.merchantsRepo.findOne({
-      where: { apiKeyLookupHash: lookupHash },
-      wi
-
-/* … truncated 73 chars — edit only what you need near the top … */
+/* … truncated 884 chars — edit only what you need near the top … */
