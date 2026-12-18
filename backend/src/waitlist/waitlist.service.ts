@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, FindOptionsWhere } from 'typeorm';
+import { isISO31661Alpha2 } from 'class-validator';
 import { WaitlistEntry } from './entities/waitlist.entity';
 import { JoinWaitlistDto } from './dto/join-waitlist.dto';
 
@@ -96,7 +97,11 @@ export class WaitlistService {
     }
 
     if (options.country) {
-      where.country = options.country;
+      const country = options.country.trim().toUpperCase();
+      if (!isISO31661Alpha2(country)) {
+        throw new BadRequestException('country must be an ISO 3166-1 alpha-2 code');
+      }
+      where.country = country;
     }
 
     if (!options.includeUnsubscribed) {
