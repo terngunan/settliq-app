@@ -37,6 +37,10 @@ const MAX_DELAY_LEDGERS: u32 = 52_560_000; // ~10 years at 5 s/ledger
 const GRACE_PERIOD_LEDGERS: u32 = 241_920;
 const MAX_PARAM_LEN: usize = 256;
 const MAX_VALUE_LEN: usize = 4096;
+// Upper bound on the instance-stored pending index. schedule_change panics once
+// this many changes are pending; apply_change / cancel_change free a slot.
+// Existing pending IDs are never evicted.
+const MAX_PENDING_CHANGES: u32 = 128;
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
@@ -271,6 +275,9 @@ impl AdminTimelockContract {
             .instance()
             .get(&DataKey::PendingList)
             .unwrap_or_else(|| Vec::new(&env));
+        if pending.len() >= MAX_PENDING_CHANGES {
+            panic!("pending change index is full");
+        }
         pending.push_back(change_id.clone());
         env.storage()
             .instance()
