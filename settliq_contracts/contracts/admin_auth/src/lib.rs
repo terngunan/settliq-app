@@ -48,6 +48,20 @@ pub enum DataKey {
     /// Scalar count of how many admin slots have been allocated.
     /// Stored in instance storage as a single small integer.
     AdminCount,
+    /// Reverse index: maps an admin address to its slot in `AdminAt`, so
+    /// revocation can locate the slot without scanning the roster. Rosters
+    /// created before this index existed have no entry; `revoke_admin` backfills
+    /// them on the first revocation that misses.
+    AdminSlot(Address),
+}
+
+/// Writes the reverse slot index entry for `admin` and bumps its TTL.
+fn set_admin_slot(env: &Env, admin: &Address, slot: u32) {
+    let key = DataKey::AdminSlot(admin.clone());
+    env.storage().persistent().set(&key, &slot);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD_LEDGERS, TTL_BUMP_LEDGERS);
 }
 
 #[contracttype]
@@ -106,6 +120,7 @@ impl AdminAuthContract {
             .persistent()
             .set(&DataKey::AdminAt(0), &super_admin);
         Self::extend_admin_at_ttl(&env, 0);
+        set_admin_slot(&env, &super_admin, 0);
         env.storage().instance().set(&DataKey::AdminCount, &1u32);
     }
 
@@ -160,6 +175,7 @@ impl AdminAuthContract {
                 .persistent()
                 .set(&DataKey::AdminAt(count), &admin.clone());
             Self::extend_admin_at_ttl(&env, count);
+            set_admin_slot(&env, &admin, count);
             env.storage()
                 .instance()
                 .set(&DataKey::AdminCount, &(count + 1));
@@ -191,30 +207,41 @@ impl AdminAuthContract {
         }
         env.storage().persistent().remove(&key);
 
-        // Swap-and-shrink: find the slot holding `admin`, replace it with the
-        // last slot's address, then remove the last slot and decrement the count.
-        // This keeps all slots contiguous without touching unrelated entries.
+        // Swap-and-shrink: find the slot holding `admin` via the reverse index,
+        // replace it with the last slot's address, then remove the last slot and
+        // decrement the count. This keeps all slots contiguous without touching
+        // unrelated entries.
         let count: u32 = env
             .storage()
             .instance()
             .get(&DataKey::AdminCount)
             .unwrap_or(0);
-        let mut found_slot: Option<u32> = None;
-        for i in 0..count {
-            let slot_addr: Address = env
-                .storage()
-                .persistent()
-                .get(&DataKey::AdminAt(i))
-                .unwrap();
-            if slot_addr == admin {
-                found_slot = Some(i);
-                break;
+        let slot_key = DataKey::AdminSlot(admin.clone());
+        let indexed_slot: Option<u32> = env.storage().persistent().get(&slot_key);
+        let found_slot: Option<u32> = match indexed_slot {
+            Some(slot) => Some(slot),
+            None => {
+                // Legacy roster (no reverse index yet): one-time full scan that
+                // backfills the index for every slot so later revocations are O(1).
+                let mut found: Option<u32> = None;
+                for i in 0..count {
+                    let slot_addr: Address = env
+                        .storage()
+                        .persistent()
+                        .get(&DataKey::AdminAt(i))
+                        .unwrap();
+                    set_admin_slot(&env, &slot_addr, i);
+                    if slot_addr == admin {
+                        found = Some(i);
+                    }
+                }
+                found
             }
-        }
+        };
         if let Some(slot) = found_slot {
             let last = count - 1;
             if slot != last {
-                // Move the last entry into the vacated slot.
+                // Move the last entry into the vacated slot and update its index.
                 let last_addr: Address = env
                     .storage()
                     .persistent()
@@ -224,12 +251,14 @@ impl AdminAuthContract {
                     .persistent()
                     .set(&DataKey::AdminAt(slot), &last_addr);
                 Self::extend_admin_at_ttl(&env, slot);
+                set_admin_slot(&env, &last_addr, slot);
             }
             env.storage().persistent().remove(&DataKey::AdminAt(last));
             env.storage()
                 .instance()
                 .set(&DataKey::AdminCount, &last);
         }
+        env.storage().persistent().remove(&slot_key);
 
         env.events().publish(
             ("ADMIN_AUTH", "admin_revoked"),
