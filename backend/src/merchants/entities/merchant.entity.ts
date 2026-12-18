@@ -61,6 +61,10 @@ export class Merchant {
   @Column({ type: 'varchar', length: 255, name: 'api_key_hash', nullable: true })
   apiKeyHash: string | null;
 
+  @Index('IDX_merchants_apiKeyLookupHash')
+  @Column({ type: 'varchar', nullable: true, default: null })
+  apiKeyLookupHash: string | null;
+
   @Column({
     type: 'decimal',
     precision: 5,
