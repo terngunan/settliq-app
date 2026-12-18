@@ -6,6 +6,12 @@ import { JoinWaitlistDto } from './dto/join-waitlist.dto';
 
 const REFERRAL_CODE_MAX_ATTEMPTS: number = 5;
 
+// RFC 4180: quote fields containing commas, double quotes, CR or LF; double embedded quotes.
+function escapeCsvField(value: string | number | null | undefined): string {
+  const text = value == null ? '' : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
 export interface ExportCsvOptions {
   dateFrom?: string;
   dateTo?: string;
@@ -111,7 +117,9 @@ export class WaitlistService {
         e.country ?? '',
         e.referrals,
         e.createdAt.toISOString(),
-      ].join(','),
+      ]
+        .map(escapeCsvField)
+        .join(','),
     );
 
     return [header, ...rows].join('\n');
