@@ -27,6 +27,17 @@ async function bootstrap() {
 
   SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, config));
 
+  // Issue #354: Close the HTTP listener and module resources (e.g. database pools)
+  // on SIGTERM/SIGINT, and force-exit if graceful shutdown exceeds the budget.
+  app.enableShutdownHooks();
+  const shutdownTimeoutMs = Number(process.env.SHUTDOWN_TIMEOUT_MS ?? 10_000);
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(signal, () => {
+      const forceExit = setTimeout(() => process.exit(1), shutdownTimeoutMs);
+      forceExit.unref();
+    });
+  }
+
   await app.listen(process.env.PORT ?? 3000);
 }
 
