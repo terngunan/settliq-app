@@ -235,6 +235,11 @@ jobs:
             fi
             echo "${name}_id=${id}" >> "$GITHUB_OUTPUT"
             echo "Deployed $name: $id"
+            # Record name, built WASM digest and resulting address for the
+            # deployment manifest written by a later step.
+            printf '%s\t%s\t%s\t%s\n' "$name" "$wasm" \
+              "$(sha256sum "$wasm" | cut -d' ' -f1)" "$id" \
+              >> "$RUNNER_TEMP/deployments.tsv"
             # Echoed into the environment so a later contract can point at it.
             printf -v "${name}_id" '%s' "$id"
           }
@@ -318,6 +323,86 @@ jobs:
             --emergency_signers "$EMERGENCY_SIGNERS" \
             --emergency_treasury "$EMERGENCY_TREASURY" \
             --emergency_cooldown_ledgers "$EMERGENCY_COOLDOWN_LEDGERS"
+
+      - name: Write deployment manifest
+        env:
+          NETWORK: testnet
+          NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
+          RPC_URL: https://soroban-testnet.stellar.org
+        run: |
+          set -euo pipefail
+          jq -Rn \
+            --arg network "$NETWORK" \
+            --arg network_passphrase "$NETWORK_PASSPHRASE" \
+            --arg rpc_url "$RPC_URL" \
+            --arg revision "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF_NAME" \
+            --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{
+              schema_version: 1,
+              network: $network,
+              network_passphrase: $network_passphrase,
+              rpc_url: $rpc_url,
+              revision: $revision,
+              ref: $ref,
+              generated_at: $generated_at,
+              contracts: ([inputs | select(length > 0) | split("\t")
+                | {key: .[0], value: {wasm: .[1], wasm_sha256: .[2], contract_id: .[3]}}]
+                | from_entries)
+            }' "$RUNNER_TEMP/deployments.tsv" > "deployment-manifest-${NETWORK}.json"
+
+      - name: Validate deployment manifest
+        env:
+          NETWORK: testnet
+        run: |
+          set -euo pipefail
+          manifest="deployment-manifest-${NETWORK}.json"
+          expected=(admin_auth admin_timelock batch_payments fee_calculator
+            fee_distributor liquidity_router merchant_registry multisig_admin
+            payment_escrow payment_request platform_stats rbac_access
+            reconciliation settlement_ledger slippage_protection
+            stellar_confirmations)
+          failed=0
+
+          # The manifest must hold exactly the expected contracts.
+          expected_json=$(printf '%s\n' "${expected[@]}" | jq -Rnc '[inputs] | sort')
+          actual_json=$(jq -c '.contracts | keys' "$manifest")
+          if [ "$expected_json" != "$actual_json" ]; then
+            echo "::error::manifest contracts $actual_json do not match expected $expected_json"
+            failed=1
+          fi
+
+          # Each address must be a Stellar contract strkey, and each recorded
+          # digest must match the WASM bytes that were deployed.
+          for name in "${expected[@]}"; do
+            id=$(jq -r --arg n "$name" '.contracts[$n].contract_id // empty' "$manifest")
+            digest=$(jq -r --arg n "$name" '.contracts[$n].wasm_sha256 // empty' "$manifest")
+            wasm=$(jq -r --arg n "$name" '.contracts[$n].wasm // empty' "$manifest")
+            if [[ ! "$id" =~ ^C[A-Z2-7]{55}$ ]]; then
+              echo "::error::$name has invalid contract address '$id'"
+              failed=1
+            fi
+            if [ ! -f "$wasm" ] || [ "$(sha256sum "$wasm" | cut -d' ' -f1)" != "$digest" ]; then
+              echo "::error::$name WASM digest does not match $wasm"
+              failed=1
+            fi
+          done
+
+          [ "$failed" -eq 0 ] || exit 1
+          echo "Deployment manifest OK: ${#expected[@]} contracts"
+          {
+            echo "### Testnet deployment manifest"
+            echo '```json'
+            cat "$manifest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload deployment manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-manifest-testnet-${{ github.sha }}
+          path: deployment-manifest-testnet.json
+          retention-days: 90
 
       - name: Summary
         run: |
