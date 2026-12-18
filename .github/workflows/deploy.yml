@@ -8,6 +8,11 @@ on:
 env:
   CARGO_INCREMENTAL: 0
   RUSTFLAGS: -D warnings
+  # Pinned Stellar CLI shared by both deploy jobs; each job fails if the
+  # installed binary differs. Keep the major version aligned with soroban-sdk
+  # in settliq_contracts/Cargo.toml (22.x). To upgrade: bump this value in a
+  # PR, run the testnet deploy from a branch, then merge.
+  STELLAR_CLI_VERSION: "22.0.1"
 
 jobs:
   # -----------------------------------------------------------------------
@@ -138,7 +143,17 @@ jobs:
 
       - name: Install Stellar CLI
         run: |
-          cargo install --locked stellar-cli --features opt
+          cargo install --locked stellar-cli --version "$STELLAR_CLI_VERSION" --features opt
+
+      - name: Check Stellar CLI version
+        run: |
+          set -euo pipefail
+          actual=$(stellar --version | awk 'NR==1 {print $2}')
+          if [ "$actual" != "$STELLAR_CLI_VERSION" ]; then
+            echo "FAIL  stellar CLI ${actual} installed, expected ${STELLAR_CLI_VERSION}"
+            exit 1
+          fi
+          echo "OK    stellar CLI ${actual}"
 
       - name: Configure testnet network
         run: |
@@ -451,7 +466,17 @@ jobs:
           path: wasm/
 
       - name: Install Stellar CLI
-        run: cargo install --locked stellar-cli --features opt
+        run: cargo install --locked stellar-cli --version "$STELLAR_CLI_VERSION" --features opt
+
+      - name: Check Stellar CLI version
+        run: |
+          set -euo pipefail
+          actual=$(stellar --version | awk 'NR==1 {print $2}')
+          if [ "$actual" != "$STELLAR_CLI_VERSION" ]; then
+            echo "FAIL  stellar CLI ${actual} installed, expected ${STELLAR_CLI_VERSION}"
+            exit 1
+          fi
+          echo "OK    stellar CLI ${actual}"
 
       - name: Configure mainnet network
         run: |
