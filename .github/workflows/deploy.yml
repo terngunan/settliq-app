@@ -8,6 +8,11 @@ on:
 env:
   CARGO_INCREMENTAL: 0
   RUSTFLAGS: -D warnings
+  # Pinned Stellar CLI shared by both deploy jobs; each job fails if the
+  # installed binary differs. Keep the major version aligned with soroban-sdk
+  # in settliq_contracts/Cargo.toml (22.x). To upgrade: bump this value in a
+  # PR, run the testnet deploy from a branch, then merge.
+  STELLAR_CLI_VERSION: "22.0.1"
 
 jobs:
   # -----------------------------------------------------------------------
@@ -138,7 +143,17 @@ jobs:
 
       - name: Install Stellar CLI
         run: |
-          cargo install --locked stellar-cli --features opt
+          cargo install --locked stellar-cli --version "$STELLAR_CLI_VERSION" --features opt
+
+      - name: Check Stellar CLI version
+        run: |
+          set -euo pipefail
+          actual=$(stellar --version | awk 'NR==1 {print $2}')
+          if [ "$actual" != "$STELLAR_CLI_VERSION" ]; then
+            echo "FAIL  stellar CLI ${actual} installed, expected ${STELLAR_CLI_VERSION}"
+            exit 1
+          fi
+          echo "OK    stellar CLI ${actual}"
 
       - name: Configure testnet network
         run: |
@@ -150,6 +165,42 @@ jobs:
         env:
           DEPLOY_SECRET: ${{ secrets.TESTNET_DEPLOY_SECRET }}
         run: echo "$DEPLOY_SECRET" | stellar keys add deployer --secret-key
+
+      - name: Preflight registry override
+        env:
+          REGISTRY_ADDRESS: ${{ vars.TESTNET_REGISTRY_ADDRESS }}
+        run: |
+          set -euo pipefail
+          # Unset means payment_escrow gets the merchant_registry deployed in
+          # this run, so there is nothing external to check.
+          if [ -z "$REGISTRY_ADDRESS" ]; then
+            echo "REGISTRY_ADDRESS unset; payment_escrow will use the merchant_registry deployed in this run"
+            exit 0
+          fi
+          if [[ ! "$REGISTRY_ADDRESS" =~ ^C[A-Z2-7]{55}$ ]]; then
+            echo "::error::REGISTRY_ADDRESS '$REGISTRY_ADDRESS' is not a contract address"
+            exit 1
+          fi
+          if ! stellar contract fetch --id "$REGISTRY_ADDRESS" --network testnet \
+            --out-file "$RUNNER_TEMP/registry.wasm" >/dev/null 2>&1; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS is not a deployed contract on testnet"
+            exit 1
+          fi
+          # Read-only simulations (--send=no): nothing is submitted on-chain.
+          if ! count=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network testnet --send=no -- merchant_count 2>/dev/null) \
+            || [[ ! "$count" =~ ^[0-9]+$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose merchant_count() -> u32; not a merchant_registry"
+            exit 1
+          fi
+          deployer=$(stellar keys address deployer)
+          if ! approved=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network testnet --send=no -- is_approved --merchant "$deployer" 2>/dev/null) \
+            || [[ ! "$approved" =~ ^(true|false)$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose is_approved(merchant) -> bool"
+            exit 1
+          fi
+          echo "REGISTRY_ADDRESS $REGISTRY_ADDRESS is a compatible merchant_registry ($count merchants)"
 
       - name: Deploy contracts to testnet
         id: deploy
@@ -220,18 +271,36 @@ jobs:
             local name=$1
             local wasm=$2
             shift 2
-            local id
+            local out id status=0
+            local err="$RUNNER_TEMP/${name}.stderr"
+            # stdout carries the result and stderr carries diagnostics. Keep them
+            # apart so a failure logs the CLI's full stderr, not just its last line.
             if [ "$#" -gt 0 ]; then
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
                 --network testnet \
-                -- "$@" 2>&1 | tail -1)
+                -- "$@" 2>"$err") || status=$?
             else
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
-                --network testnet 2>&1 | tail -1)
+                --network testnet 2>"$err") || status=$?
+            fi
+            if [ -s "$err" ]; then
+              sed "s/^/${name} stderr: /" "$err" >&2
+            fi
+            if [ "$status" -ne 0 ]; then
+              echo "::error::stellar contract deploy failed for $name (exit $status)"
+              exit 1
+            fi
+            # The contract ID is the last line of stdout. Reject anything that is
+            # not a Stellar contract strkey before it reaches outputs or the manifest.
+            id=$(printf '%s\n' "$out" | tail -n 1)
+            if [[ ! "$id" =~ ^C[A-Z2-7]{55}$ ]]; then
+              echo "::error::stellar contract deploy for $name returned malformed contract id '$id'"
+              printf '%s\n' "$out" >&2
+              exit 1
             fi
             echo "${name}_id=${id}" >> "$GITHUB_OUTPUT"
             echo "Deployed $name: $id"
@@ -451,7 +520,17 @@ jobs:
           path: wasm/
 
       - name: Install Stellar CLI
-        run: cargo install --locked stellar-cli --features opt
+        run: cargo install --locked stellar-cli --version "$STELLAR_CLI_VERSION" --features opt
+
+      - name: Check Stellar CLI version
+        run: |
+          set -euo pipefail
+          actual=$(stellar --version | awk 'NR==1 {print $2}')
+          if [ "$actual" != "$STELLAR_CLI_VERSION" ]; then
+            echo "FAIL  stellar CLI ${actual} installed, expected ${STELLAR_CLI_VERSION}"
+            exit 1
+          fi
+          echo "OK    stellar CLI ${actual}"
 
       - name: Configure mainnet network
         run: |
@@ -463,6 +542,42 @@ jobs:
         env:
           DEPLOY_SECRET: ${{ secrets.MAINNET_DEPLOY_SECRET }}
         run: echo "$DEPLOY_SECRET" | stellar keys add deployer --secret-key
+
+      - name: Preflight registry override
+        env:
+          REGISTRY_ADDRESS: ${{ vars.MAINNET_REGISTRY_ADDRESS }}
+        run: |
+          set -euo pipefail
+          # Unset means payment_escrow gets the merchant_registry deployed in
+          # this run, so there is nothing external to check.
+          if [ -z "$REGISTRY_ADDRESS" ]; then
+            echo "REGISTRY_ADDRESS unset; payment_escrow will use the merchant_registry deployed in this run"
+            exit 0
+          fi
+          if [[ ! "$REGISTRY_ADDRESS" =~ ^C[A-Z2-7]{55}$ ]]; then
+            echo "::error::REGISTRY_ADDRESS '$REGISTRY_ADDRESS' is not a contract address"
+            exit 1
+          fi
+          if ! stellar contract fetch --id "$REGISTRY_ADDRESS" --network mainnet \
+            --out-file "$RUNNER_TEMP/registry.wasm" >/dev/null 2>&1; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS is not a deployed contract on mainnet"
+            exit 1
+          fi
+          # Read-only simulations (--send=no): nothing is submitted on-chain.
+          if ! count=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network mainnet --send=no -- merchant_count 2>/dev/null) \
+            || [[ ! "$count" =~ ^[0-9]+$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose merchant_count() -> u32; not a merchant_registry"
+            exit 1
+          fi
+          deployer=$(stellar keys address deployer)
+          if ! approved=$(stellar contract invoke --id "$REGISTRY_ADDRESS" --source deployer \
+            --network mainnet --send=no -- is_approved --merchant "$deployer" 2>/dev/null) \
+            || [[ ! "$approved" =~ ^(true|false)$ ]]; then
+            echo "::error::REGISTRY_ADDRESS $REGISTRY_ADDRESS does not expose is_approved(merchant) -> bool"
+            exit 1
+          fi
+          echo "REGISTRY_ADDRESS $REGISTRY_ADDRESS is a compatible merchant_registry ($count merchants)"
 
       - name: Deploy contracts to mainnet
         id: deploy
@@ -533,18 +648,36 @@ jobs:
             local name=$1
             local wasm=$2
             shift 2
-            local id
+            local out id status=0
+            local err="$RUNNER_TEMP/${name}.stderr"
+            # stdout carries the result and stderr carries diagnostics. Keep them
+            # apart so a failure logs the CLI's full stderr, not just its last line.
             if [ "$#" -gt 0 ]; then
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
                 --network mainnet \
-                -- "$@" 2>&1 | tail -1)
+                -- "$@" 2>"$err") || status=$?
             else
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
-                --network mainnet 2>&1 | tail -1)
+                --network mainnet 2>"$err") || status=$?
+            fi
+            if [ -s "$err" ]; then
+              sed "s/^/${name} stderr: /" "$err" >&2
+            fi
+            if [ "$status" -ne 0 ]; then
+              echo "::error::stellar contract deploy failed for $name (exit $status)"
+              exit 1
+            fi
+            # The contract ID is the last line of stdout. Reject anything that is
+            # not a Stellar contract strkey before it reaches outputs.
+            id=$(printf '%s\n' "$out" | tail -n 1)
+            if [[ ! "$id" =~ ^C[A-Z2-7]{55}$ ]]; then
+              echo "::error::stellar contract deploy for $name returned malformed contract id '$id'"
+              printf '%s\n' "$out" >&2
+              exit 1
             fi
             echo "${name}_id=${id}" >> "$GITHUB_OUTPUT"
             echo "Deployed $name: $id"
