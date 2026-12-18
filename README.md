@@ -91,3 +91,6 @@ Grafana/Loki/Promtail configs under [`grafana/`](grafana/) and [`docker-compose.
 
 <!-- handsoff-issue-289 -->
 - #289: payment_escrow: resolve_dispute sets PaymentStatus::Expired instead of dedicated refund status when resolving in favor of customer
+
+<!-- handsoff-issue-290 -->
+- #290: payment_escrow: dispute entry point accepts unbounded _reason string parameter
