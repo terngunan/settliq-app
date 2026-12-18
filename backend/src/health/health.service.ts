@@ -1,12 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
+export type ComponentHealthCode =
+  | 'DATABASE_UNREACHABLE'
+  | 'STELLAR_UNHEALTHY'
+  | 'STELLAR_UNREACHABLE';
+
 export interface ComponentHealth {
   status: 'healthy' | 'degraded' | 'down';
   latency: number;
-  message?: string;
+  code?: ComponentHealthCode;
 }
 
 export interface HealthReport {
@@ -20,6 +25,8 @@ export interface HealthReport {
 
 @Injectable()
 export class HealthService {
+  private readonly logger = new Logger(HealthService.name);
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService,
@@ -52,10 +59,14 @@ export class HealthService {
       await this.dataSource.query('SELECT 1');
       return { status: 'healthy', latency: Date.now() - start };
     } catch (err) {
+      this.logger.error(
+        `Database health check failed: ${err instanceof Error ? err.message : String(err)}`,
+        err instanceof Error ? err.stack : undefined,
+      );
       return {
         status: 'down',
         latency: Date.now() - start,
-        message: err instanceof Error ? err.message : 'Database unreachable',
+        code: 'DATABASE_UNREACHABLE',
       };
     }
   }
@@ -73,19 +84,24 @@ export class HealthService {
       });
 
       if (!res.ok) {
+        this.logger.warn(`Stellar Horizon responded with status ${res.status}`);
         return {
           status: 'degraded',
           latency: Date.now() - start,
-          message: `Horizon responded with status ${res.status}`,
+          code: 'STELLAR_UNHEALTHY',
         };
       }
 
       return { status: 'healthy', latency: Date.now() - start };
     } catch (err) {
+      this.logger.error(
+        `Stellar Horizon health check failed: ${err instanceof Error ? err.message : String(err)}`,
+        err instanceof Error ? err.stack : undefined,
+      );
       return {
         status: 'down',
         latency: Date.now() - start,
-        message: err instanceof Error ? err.message : 'Stellar Horizon unreachable',
+        code: 'STELLAR_UNREACHABLE',
       };
     }
   }
