@@ -143,12 +143,18 @@ impl AdminTimelockContract {
     /// The current admin authorizes the proposal. The pending admin and the
     /// earliest ledger at which the rotation may be accepted are stored; the
     /// new admin must then call `accept_rotate_admin` after the delay elapses.
-    pub fn propose_rotate_admin(env: Env, caller: Address, new_admin: Address) {
+    pub fn propose_rotate_admin(
+        env: Env,
+        caller: Address,
+        new_admin: Address,
+        delay_ledgers: u32,
+    ) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
+        Self::validate_delay(delay_ledgers);
 
         let now = env.ledger().sequence();
-        let execute_after = now.saturating_add(MIN_DELAY_LEDGERS);
+        let execute_after = now.saturating_add(delay_ledgers);
 
         env.storage()
             .instance()
@@ -232,13 +238,7 @@ impl AdminTimelockContract {
             panic!("value exceeds maximum length");
         }
 
-        // Validate delay range (issue #85: prevent astronomical timelock lockouts)
-        if delay_ledgers < MIN_DELAY_LEDGERS {
-            panic!("delay_ledgers must be >= 17280 (24 h)");
-        }
-        if delay_ledgers > MAX_DELAY_LEDGERS {
-            panic!("delay_ledgers must be <= 52560000 (~10 years)");
-        }
+        Self::validate_delay(delay_ledgers);
 
         let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap();
         let new_counter = counter + 1;
@@ -318,6 +318,153 @@ impl AdminTimelockContract {
 
         change.status = ChangeStatus::Applied;
         env.storage()
+            .persistent()
+            .set(&DataKey::Change(change_id.clone()), &change);
+        Self::remove_from_pending(&env, &change_id);
 
+        env.events().publish(
+            ("TIMELOCK", "change_applied"),
+            ChangeAppliedEvent {
+                change_id,
+                param: change.param,
+                value: change.value,
+            },
+        );
+    }
 
-/* … truncated 6964 chars — edit only what you need near the top … */
+    /// Cancel a pending change before it is applied.
+    pub fn cancel_change(env: Env, caller: Address, change_id: BytesN<32>) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let mut change = Self::get_change(env.clone(), change_id.clone());
+
+        if change.status != ChangeStatus::Pending {
+            panic!("Change is not pending");
+        }
+
+        change.status = ChangeStatus::Cancelled;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Change(change_id.clone()), &change);
+        Self::remove_from_pending(&env, &change_id);
+
+        env.events().publish(
+            ("TIMELOCK", "change_cancelled"),
+            ChangeCancelledEvent {
+                change_id,
+                param: change.param,
+            },
+        );
+    }
+
+    /// Cancel a pending admin rotation proposed via `propose_rotate_admin`.
+    pub fn cancel_rotate_admin(env: Env, caller: Address) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let pending_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .expect("No pending admin rotation");
+
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingAdminExecuteAfter);
+
+        env.events().publish(
+            ("TIMELOCK", "admin_rotation_cancelled"),
+            AdminRotationCancelledEvent { pending_admin },
+        );
+    }
+
+    /// Remove a change that has been applied or cancelled from persistent storage.
+    pub fn prune_change(env: Env, caller: Address, change_id: BytesN<32>) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let change = Self::get_change(env.clone(), change_id.clone());
+        if change.status == ChangeStatus::Pending {
+            panic!("Cannot prune a pending change");
+        }
+
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Change(change_id.clone()));
+
+        env.events().publish(
+            ("TIMELOCK", "change_pruned"),
+            ChangePrunedEvent { change_id },
+        );
+    }
+
+    /// Fetch a scheduled change by id. Panics if it does not exist (including
+    /// after it has been pruned).
+    pub fn get_change(env: Env, change_id: BytesN<32>) -> ScheduledChange {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Change(change_id))
+            .expect("Change not found")
+    }
+
+    /// Ids of all changes that are still pending.
+    pub fn list_pending(env: Env) -> Vec<BytesN<32>> {
+        env.storage()
+            .instance()
+            .get(&DataKey::PendingList)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    pub fn get_admin(env: Env) -> Address {
+        env.storage().instance().get(&DataKey::Admin).unwrap()
+    }
+
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+impl AdminTimelockContract {
+    fn require_admin(env: &Env, caller: &Address) {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        if &admin != caller {
+            panic!("Not admin");
+        }
+    }
+
+    fn validate_delay(delay_ledgers: u32) {
+        // Validate delay range (issue #85: prevent astronomical timelock lockouts)
+        if delay_ledgers < MIN_DELAY_LEDGERS {
+            panic!("delay_ledgers must be >= 17280 (24 h)");
+        }
+        if delay_ledgers > MAX_DELAY_LEDGERS {
+            panic!("delay_ledgers must be <= 52560000 (~10 years)");
+        }
+    }
+
+    /// Rebuilds the pending index without `change_id`.
+    fn remove_from_pending(env: &Env, change_id: &BytesN<32>) {
+        let pending: Vec<BytesN<32>> = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingList)
+            .unwrap_or_else(|| Vec::new(env));
+
+        let mut remaining = Vec::new(env);
+        for id in pending.iter() {
+            if &id != change_id {
+                remaining.push_back(id);
+            }
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingList, &remaining);
+    }
+}
