@@ -10,6 +10,12 @@ env:
   CARGO_INCREMENTAL: 0
   LLVM_PROFILE_FILE: target/coverage/settliq-%p-%m.profraw
 
+# One run per PR (or per branch for direct pushes). A newer push cancels the
+# superseded run. main is never cancelled so its coverage upload always completes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   backend:
     runs-on: ubuntu-latest
