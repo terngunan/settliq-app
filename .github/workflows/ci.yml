@@ -67,6 +67,24 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+  # Formatting runs on its own pinned toolchain so rustfmt output does not
+  # drift with the floating `stable` channel used by the build jobs. Bump the
+  # version deliberately, and reformat in the same PR when doing so.
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust with rustfmt
+        uses: dtolnay/rust-toolchain@1.85.0
+        with:
+          components: rustfmt
+
+      # Fails on any unformatted file. Local equivalent: `make fmt-check`.
+      - name: cargo fmt --check
+        working-directory: settliq_contracts
+        run: cargo fmt --all -- --check
+
   ci:
     runs-on: ubuntu-latest
     steps:
