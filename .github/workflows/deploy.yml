@@ -67,6 +67,38 @@ jobs:
           retention-days: 30
 
   # -----------------------------------------------------------------------
+  # Keep version-tagged WASMs outside CI artifact retention. Release assets
+  # do not expire, so the rollback inputs survive past the 30-day window.
+  # -----------------------------------------------------------------------
+  publish-release:
+    name: Publish versioned WASM release
+    needs: build-wasm
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download WASMs
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-contracts-${{ github.sha }}
+          path: wasm/
+
+      - name: Write SHA-256 manifest
+        working-directory: wasm
+        run: sha256sum *.wasm > SHA256SUMS
+
+      - name: Create release and attach WASMs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # No --clobber: an existing tag's assets must never be silently replaced.
+          gh release create "$TAG" --verify-tag --title "$TAG" \
+            --notes "Contract WASMs for $TAG. Verify with: sha256sum -c SHA256SUMS" \
+            wasm/*.wasm wasm/SHA256SUMS
+
+  # -----------------------------------------------------------------------
   # Deploy to testnet on every merge to main
   # -----------------------------------------------------------------------
   deploy-testnet:
@@ -553,7 +585,15 @@ jobs:
 
           payment_escrow (in-place, preserves contract ID and storage)
           ---------------------------------------------------------------------
-          1. Install the previous release WASM to get its hash:
+          1. Fetch the previous release WASM from its GitHub Release and verify
+             its bytes against the release's SHA256SUMS manifest:
+
+               gh release download <PREV_TAG> --repo terngunan/settliq-app \
+                 --pattern 'payment_escrow.wasm' --pattern 'SHA256SUMS' \
+                 --dir <prev-release>
+               (cd <prev-release> && grep ' payment_escrow.wasm$' SHA256SUMS | sha256sum -c -)
+
+             Then install it to get its hash:
 
                stellar contract install \
                  --wasm <prev-release>/payment_escrow.wasm \
@@ -598,7 +638,9 @@ jobs:
           Storage does NOT carry over. Treat this as a migration, not a
           rollback, and plan it as one.
 
-          Previous WASM artifacts are retained for 30 days in GitHub Actions.
+          Every version tag (v*) publishes its WASMs and SHA256SUMS as a GitHub
+          Release. Those assets do not expire; CI artifacts are kept for 30 days
+          only and are not a rollback source.
 
           See docs/escrow_upgrade_procedure.md and
           settliq_contracts/contracts/payment_escrow/EMERGENCY_RUNBOOK.md.
