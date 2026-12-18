@@ -1,11 +1,14 @@
-import { IsEmail, IsString } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class LoginDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty()
   @IsEmail()
-  @Transform(({ value }) => value?.trim().toLowerCase())
   email: string;
 
   @IsString()
+  @IsNotEmpty()
   password: string;
 }

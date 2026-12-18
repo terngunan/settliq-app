@@ -23,6 +23,34 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
+const publicMerchantProfileSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    email: { type: 'string', format: 'email' },
+    name: { type: 'string' },
+    createdAt: { type: 'string', format: 'date-time' },
+    updatedAt: { type: 'string', format: 'date-time' },
+  },
+  required: ['id', 'email'],
+};
+
+const authTokenResponseSchema = {
+  type: 'object',
+  properties: {
+    accessToken: {
+      type: 'string',
+      description: 'JWT access token used to authenticate API requests',
+    },
+    refreshToken: {
+      type: 'string',
+      description: 'Token used to obtain a new access token before expiry',
+    },
+    merchant: publicMerchantProfileSchema,
+  },
+  required: ['accessToken', 'refreshToken', 'merchant'],
+};
+
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
@@ -31,7 +59,10 @@ export class AuthController {
   @Post('register')
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @ApiOperation({ summary: 'Register a new merchant' })
-  @ApiCreatedResponse({ description: 'Merchant registered successfully' })
+  @ApiCreatedResponse({
+    description: 'Merchant registered successfully',
+    schema: authTokenResponseSchema,
+  })
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
@@ -40,7 +71,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @ApiOperation({ summary: 'Login with email and password' })
-  @ApiOkResponse({ description: 'Login successful' })
+  @ApiOkResponse({
+    description: 'Login successful',
+    schema: authTokenResponseSchema,
+  })
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
   }
@@ -75,7 +109,7 @@ export class AuthController {
   @ApiOperation({ summary: 'Reset password using a reset token' })
   @ApiOkResponse({ description: 'Password reset successful' })
   resetPassword(@Body() dto: ResetPasswordDto) {
-    return this.authService.resetPassword(dto.token, dto.newPassword);
+    return this.authService.resetPassword(dto.token, dto.password);
   }
 
   @Get('me')

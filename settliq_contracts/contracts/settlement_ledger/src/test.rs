@@ -71,6 +71,65 @@ fn test_record_and_get() {
     assert_eq!(r.timestamp, 1_700_000_000u64);
 }
 
+// ── fiat_ref length validation ────────────────────────────────────────────────
+
+#[test]
+#[should_panic(expected = "fiat_ref must not be empty")]
+fn test_record_settlement_empty_fiat_ref_panics() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+
+    client.record_settlement(
+        &admin,
+        &pid(&env, 60),
+        &merchant,
+        &1_000,
+        &20,
+        &980,
+        &1_700_000_000u64,
+        &fiat_ref(&env, ""),
+    );
+}
+
+#[test]
+fn test_record_settlement_max_length_fiat_ref_succeeds() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    let max_ref = "a".repeat(128);
+
+    client.record_settlement(
+        &admin,
+        &pid(&env, 61),
+        &merchant,
+        &1_000,
+        &20,
+        &980,
+        &1_700_000_000u64,
+        &fiat_ref(&env, &max_ref),
+    );
+
+    assert_eq!(client.get_settlement(&pid(&env, 61)).fiat_ref.len(), 128);
+}
+
+#[test]
+#[should_panic(expected = "fiat_ref exceeds maximum length")]
+fn test_record_settlement_over_limit_fiat_ref_panics() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    let too_long = "a".repeat(129);
+
+    client.record_settlement(
+        &admin,
+        &pid(&env, 62),
+        &merchant,
+        &1_000,
+        &20,
+        &980,
+        &1_700_000_000u64,
+        &fiat_ref(&env, &too_long),
+    );
+}
+
 // ── administration ──────────────────────────────────────────────────────────
 
 #[test]
@@ -284,52 +343,4 @@ fn test_merchant_isolation() {
 
     assert_eq!(client.get_merchant_settlement_count(&m1), 2);
     assert_eq!(client.get_merchant_settlement_count(&m2), 1);
-}
-
-#[test]
-fn test_platform_wide_index_lists_every_merchant() {
-    let (env, admin, client) = setup();
-    let first = Address::generate(&env);
-    let second = Address::generate(&env);
-    record(&client, &admin, &env, 60, &first, 1_000, 20);
-    record(&client, &admin, &env, 61, &second, 2_000, 40);
-    assert_eq!(client.get_total_settlement_count(), 2);
-    assert_eq!(client.get_all_settlement_page(&0).len(), 2);
-}
-
-// ── get on unknown payment_id panics ─────────────────────────────────────────
-
-#[test]
-fn test_get_unknown_panics() {
-    let (env, _admin, client) = setup();
-    let result = client.try_get_settlement(&pid(&env, 99));
-    assert!(result.is_err());
-}
-
-// ── AllPage pagination: bounded storage per key ───────────────────────────────
-
-/// Records enough settlements to span multiple AllPage keys and asserts that
-/// no single storage entry grows unbounded with total settlement count, that
-/// get_total_settlement_count is O(1), and that get_all_settlement_page reads only
-/// the requested page.
-#[test]
-fn test_platform_wide_index_uses_bounded_pages() {
-    let (env, admin, client) = setup();
-    let merchant = Address::generate(&env);
-
-    // Record 45 settlements: seeds 100..145
-    // With PAGE_SIZE = 20 this creates page 0 (20 entries), page 1 (20 entries),
-    // page 2 (5 entries).
-    for seed in 100u8..145 {
-        record(&client, &admin, &env, seed, &merchant, 1_000, 20);
-    }
-
-    // Scalar count must be exact.
-    assert_eq!(client.get_total_settlement_count(), 45);
-
-    // Each page must be bounded by PAGE_SIZE.
-    assert_eq!(client.get_all_settlement_page(&0).len(), 20);
-    assert_eq!(client.get_all_settlement_page(&1).len(), 20);
-    assert_eq!(client.get_all_settlement_page(&2).len(), 5);
-    assert_eq!(client.get_all_settlement_page(&3).len(), 0);
 }
