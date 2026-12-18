@@ -29,7 +29,7 @@ jobs:
 
       - name: Install backend dependencies
         working-directory: backend
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       # Each scan status is one of:
       #   FINDINGS   - scanner ran and reported advisories

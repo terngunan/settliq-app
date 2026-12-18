@@ -49,7 +49,7 @@ jobs:
             ${{ runner.os }}-pnpm-backend-
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile || pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Run tests with coverage
         run: pnpm test -- --coverage --coverageReporters=cobertura --coverageDirectory=coverage
