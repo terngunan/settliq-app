@@ -271,18 +271,36 @@ jobs:
             local name=$1
             local wasm=$2
             shift 2
-            local id
+            local out id status=0
+            local err="$RUNNER_TEMP/${name}.stderr"
+            # stdout carries the result and stderr carries diagnostics. Keep them
+            # apart so a failure logs the CLI's full stderr, not just its last line.
             if [ "$#" -gt 0 ]; then
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
                 --network testnet \
-                -- "$@" 2>&1 | tail -1)
+                -- "$@" 2>"$err") || status=$?
             else
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
-                --network testnet 2>&1 | tail -1)
+                --network testnet 2>"$err") || status=$?
+            fi
+            if [ -s "$err" ]; then
+              sed "s/^/${name} stderr: /" "$err" >&2
+            fi
+            if [ "$status" -ne 0 ]; then
+              echo "::error::stellar contract deploy failed for $name (exit $status)"
+              exit 1
+            fi
+            # The contract ID is the last line of stdout. Reject anything that is
+            # not a Stellar contract strkey before it reaches outputs or the manifest.
+            id=$(printf '%s\n' "$out" | tail -n 1)
+            if [[ ! "$id" =~ ^C[A-Z2-7]{55}$ ]]; then
+              echo "::error::stellar contract deploy for $name returned malformed contract id '$id'"
+              printf '%s\n' "$out" >&2
+              exit 1
             fi
             echo "${name}_id=${id}" >> "$GITHUB_OUTPUT"
             echo "Deployed $name: $id"
@@ -630,18 +648,36 @@ jobs:
             local name=$1
             local wasm=$2
             shift 2
-            local id
+            local out id status=0
+            local err="$RUNNER_TEMP/${name}.stderr"
+            # stdout carries the result and stderr carries diagnostics. Keep them
+            # apart so a failure logs the CLI's full stderr, not just its last line.
             if [ "$#" -gt 0 ]; then
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
                 --network mainnet \
-                -- "$@" 2>&1 | tail -1)
+                -- "$@" 2>"$err") || status=$?
             else
-              id=$(stellar contract deploy \
+              out=$(stellar contract deploy \
                 --wasm "$wasm" \
                 --source deployer \
-                --network mainnet 2>&1 | tail -1)
+                --network mainnet 2>"$err") || status=$?
+            fi
+            if [ -s "$err" ]; then
+              sed "s/^/${name} stderr: /" "$err" >&2
+            fi
+            if [ "$status" -ne 0 ]; then
+              echo "::error::stellar contract deploy failed for $name (exit $status)"
+              exit 1
+            fi
+            # The contract ID is the last line of stdout. Reject anything that is
+            # not a Stellar contract strkey before it reaches outputs.
+            id=$(printf '%s\n' "$out" | tail -n 1)
+            if [[ ! "$id" =~ ^C[A-Z2-7]{55}$ ]]; then
+              echo "::error::stellar contract deploy for $name returned malformed contract id '$id'"
+              printf '%s\n' "$out" >&2
+              exit 1
             fi
             echo "${name}_id=${id}" >> "$GITHUB_OUTPUT"
             echo "Deployed $name: $id"
