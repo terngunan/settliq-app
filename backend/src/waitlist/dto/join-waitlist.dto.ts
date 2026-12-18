@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   IsEmail,
+  IsISO31661Alpha2,
   IsOptional,
   IsString,
   Length,
@@ -29,7 +30,7 @@ export class JoinWaitlistDto {
 
   @IsOptional()
   @IsString()
-  @Length(2, 2)
+  @IsISO31661Alpha2()
   @Transform(({ value }) => value?.trim().toUpperCase())
   country?: string;
 
