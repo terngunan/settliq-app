@@ -62,9 +62,16 @@ export class WaitlistService {
     if (!entry) {
       throw new NotFoundException('Waitlist entry not found');
     }
-    const ahead = await this.waitlistRepo.count({
-      where: { createdAt: Between(new Date(0), entry.createdAt) },
-    });
+    // Row-value comparison on (createdAt, id) is lexicographic: entries with an
+    // identical timestamp are ordered by the immutable uuid. Comparing in SQL
+    // avoids JS Date round-tripping, which truncates Postgres microseconds.
+    const ahead = await this.waitlistRepo
+      .createQueryBuilder('waitlist')
+      .where(
+        '("waitlist"."createdAt", "waitlist"."id") < (SELECT "e"."createdAt", "e"."id" FROM "waitlist_entries" "e" WHERE "e"."id" = :id)',
+        { id: entry.id },
+      )
+      .getCount();
     return ahead + 1;
   }
 
@@ -89,7 +96,7 @@ export class WaitlistService {
 
     const entries = await this.waitlistRepo.find({
       where,
-      order: { createdAt: 'ASC' },
+      order: { createdAt: 'ASC', id: 'ASC' },
     });
 
     const header = 'email,username,businessName,country,referrals,createdAt';
