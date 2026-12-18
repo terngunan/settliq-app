@@ -40,8 +40,14 @@ export class MerchantApiKeyController {
 
   @Post('rotate')
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Rotate the merchant API key with a grace period' })
-  @ApiResponse({ status: 201, description: 'API key rotated. The new full key is returned only once.' })
+  @ApiOperation({
+    summary: 'Rotate the merchant API key',
+    description:
+      'Issues a new API key and immediately invalidates the previous key; there is no grace period. ' +
+      'Update every caller to the returned key before invoking this endpoint, or accept that requests using the old key will fail with 401 from the moment this call succeeds. ' +
+      'Switch callers to the returned key as soon as it is stored, and never rotate while a deployment is still rolling out the old key.',
+  })
+  @ApiResponse({ status: 201, description: 'API key rotated. The previous key is invalidated immediately. The new full key is returned only once.' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async rotate(@Req() req: AuthenticatedRequest) {
     const merchantId = this.resolveMerchantId(req);
