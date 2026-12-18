@@ -49,6 +49,33 @@ jobs:
           echo "## Rust Contracts (cargo audit)" >> audit-report.txt
           cat rust-audit-report.txt >> audit-report.txt
 
+      - name: Write run metadata
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          COMMIT_SHA: ${{ github.sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          {
+            echo "workflow: Weekly Dependency Audit Report"
+            echo "run_id: $RUN_ID"
+            echo "run_attempt: $RUN_ATTEMPT"
+            echo "commit: $COMMIT_SHA"
+            echo "workflow_ref: $WORKFLOW_REF"
+            echo "generated_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > audit-run-metadata.txt
+
+      - name: Upload audit report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-dependency-audit-report-${{ github.run_id }}
+          path: |
+            audit-report.txt
+            audit-run-metadata.txt
+          retention-days: 30
+          if-no-files-found: warn
+
       - name: Send audit report to admin
         uses: dawidd6/action-send-mail@v3
         with:
