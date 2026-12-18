@@ -29,7 +29,7 @@ export class Merchant {
   id: string;
 
   @ApiProperty({ example: 'merchant@example.com' })
-  @Index({ unique: true })
+  @Index('UQ_merchants_email', { unique: true })
   @Column({ type: 'varchar', length: 255 })
   email: string;
 

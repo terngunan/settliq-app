@@ -28,6 +28,9 @@ const API_KEY_PREFIX = 'sk_live_';
 /** Lifetime of a password reset token: 1 hour. */
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 
+/** PostgreSQL unique_violation error code. */
+const PG_UNIQUE_VIOLATION = '23505';
+
 /** Result of generating or rotating an API key. The plaintext key is only returned once. */
 export interface GeneratedApiKey {
   apiKey: string;
@@ -56,8 +59,10 @@ export class AuthService {
     // creation. This keeps registration atomic: the email is never claimed
     // without a usable session, and a retry after a transient failure will
     // not hit a duplicate-merchant conflict.
-    const { merchant, rawRefreshToken } = await this.dataSource.transaction(
-      async (manager) => {
+    let merchant: Merchant;
+    let rawRefreshToken: string;
+    try {
+      const result = await this.dataSource.transaction(async (manager) => {
         const merchantsRepo = manager.getRepository(Merchant);
         const refreshTokenRepo = manager.getRepository(RefreshToken);
 
@@ -78,10 +83,36 @@ export class AuthService {
         await refreshTokenRepo.save(refreshToken);
 
         return { merchant: saved, rawRefreshToken };
-      },
-    );
+      });
+      merchant = result.merchant;
+      rawRefreshToken = result.rawRefreshToken;
+    } catch (error) {
+      if (this.isEmailUniqueViolation(error)) {
+        throw new ConflictException('Email already registered');
+      }
+      throw error;
+    }
 
     return this.buildTokenResponse(merchant, rawRefreshToken);
+  }
+
+  /**
+   * Returns true when the error is a PostgreSQL unique violation on the
+   * merchant email constraint. Unrelated database errors return false so
+   * they propagate unchanged.
+   */
+  private isEmailUniqueViolation(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const err = error as {
+      code?: string;
+      constraint?: string;
+      driverError?: { code?: string; constraint?: string };
+    };
+    const code = err.code ?? err.driverError?.code;
+    if (code !== PG_UNIQUE_VIOLATION) return false;
+    const constraint = err.constraint ?? err.driverError?.constraint;
+    if (!constraint) return true;
+    return constraint.toLowerCase().includes('email');
   }
 
   async login(dto: LoginDto): Promise<AuthTokenResponseDto> {

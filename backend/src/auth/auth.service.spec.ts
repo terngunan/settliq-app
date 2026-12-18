@@ -2,6 +2,11 @@ import { UnauthorizedException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { AuthService } from './auth.service';
 import { Merchant, MerchantStatus } from '../merchants/entities/merchant.entity';
@@ -59,6 +64,94 @@ describe('AuthService.login', () => {
       );
       expect(merchant.status).toBe(MerchantStatus.PENDING);
     });
+
+    it('maps a concurrent email unique violation to ConflictException', async () => {
+      repository.findOne.mockResolvedValue(null);
+      repository.create.mockImplementation((data: Partial<Merchant>) =>
+        mockMerchant(data),
+      );
+      (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-password');
+      const uniqueViolation = Object.assign(new Error('duplicate key'), {
+        code: '23505',
+        constraint: 'UQ_merchant_email',
+      });
+      repository.save.mockRejectedValue(uniqueViolation);
+
+      await expect(
+        service.register({
+          email: 'race@example.com',
+          password: 'password123',
+          businessName: 'Race Biz',
+          businessType: 'retail',
+          country: 'US',
+        } as any),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('preserves unrelated database errors during registration', async () => {
+      repository.findOne.mockResolvedValue(null);
+      repository.create.mockImplementation((data: Partial<Merchant>) =>
+        mockMerchant(data),
+      );
+      (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-password');
+      const dbError = Object.assign(new Error('connection lost'), {
+        code: '08006',
+      });
+      repository.save.mockRejectedValue(dbError);
+
+      await expect(
+        service.register({
+          email: 'db@example.com',
+          password: 'password123',
+          businessName: 'DB Biz',
+          businessType: 'retail',
+          country: 'US',
+        } as any),
+      ).rejects.toBe(dbError);
+    });
+
+    it('allows only one of two concurrent registrations for the same email', async () => {
+      repository.findOne.mockResolvedValue(null);
+      repository.create.mockImplementation((data: Partial<Merchant>) =>
+        mockMerchant(data),
+      );
+      (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-password');
+
+      let inserted = false;
+      repository.save.mockImplementation(async (m: Merchant) => {
+        if (inserted) {
+          throw Object.assign(new Error('duplicate key'), {
+            code: '23505',
+            constraint: 'UQ_merchant_email',
+          });
+        }
+        inserted = true;
+        return m;
+      });
+
+      const payload = {
+        email: 'concurrent@example.com',
+        password: 'password123',
+        businessName: 'Concurrent Biz',
+        businessType: 'retail',
+        country: 'US',
+      } as any;
+
+      const results = await Promise.allSettled([
+        service.register(payload),
+        service.register(payload),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+        ConflictException,
+      );
+    });
+  });
 
     it('rolls back merchant creation when persisting the initial session fails, allowing a clean retry', async () => {
       const stored = new Map<string, Merchant>();
