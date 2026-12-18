@@ -24,4 +24,32 @@ describe('RegisterDto', () => {
     const errors = await validate(dto);
     expect(errors.some((error) => error.property === 'email')).toBe(true);
   });
+
+  it('accepts a 72-byte password containing multibyte characters', async () => {
+    // 24 three-byte characters = 72 bytes
+    const password = '\u00e9'.repeat(24);
+    expect(Buffer.byteLength(password, 'utf8')).toBe(72);
+
+    const dto = plainToInstance(RegisterDto, {
+      email: 'merchant@example.com',
+      password,
+    });
+
+    const errors = await validate(dto);
+    expect(errors).toHaveLength(0);
+  });
+
+  it('rejects a 73-byte password containing multibyte characters', async () => {
+    // 24 three-byte characters + 1 ASCII byte = 73 bytes
+    const password = '\u00e9'.repeat(24) + 'a';
+    expect(Buffer.byteLength(password, 'utf8')).toBe(73);
+
+    const dto = plainToInstance(RegisterDto, {
+      email: 'merchant@example.com',
+      password,
+    });
+
+    const errors = await validate(dto);
+    expect(errors.some((error) => error.property === 'password')).toBe(true);
+  });
 });
