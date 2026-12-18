@@ -242,6 +242,193 @@ impl AdminAuthContract {
         caller.require_auth();
         Self::require_super_admin(&env, &caller);
 
-        l
+        if caller == new_super_admin {
+            panic!("cannot transfer to self");
+        }
 
-/* … truncated 555 chars — edit only what you need near the top … */
+        // Demote the outgoing super admin. Its roster slot is left untouched.
+        let mut previous = Self::read_admin(&env, &caller).unwrap();
+        previous.role = AdminRole::Admin;
+        Self::save(&env, previous);
+
+        // Grant SuperAdmin to the incoming address, creating a roster slot if needed.
+        match Self::read_admin(&env, &new_super_admin) {
+            Some(mut existing) => {
+                if !existing.active {
+                    panic!("admin inactive");
+                }
+                existing.role = AdminRole::SuperAdmin;
+                Self::save(&env, existing);
+            }
+            None => {
+                Self::save(
+                    &env,
+                    AdminUser {
+                        admin: new_super_admin.clone(),
+                        role: AdminRole::SuperAdmin,
+                        active: true,
+                    },
+                );
+                Self::append_slot(&env, &new_super_admin);
+            }
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::SuperAdmin, &new_super_admin);
+
+        env.events().publish(
+            ("ADMIN_AUTH", "super_admin_transferred"),
+            SuperAdminTransferredEvent {
+                previous: caller,
+                new: new_super_admin,
+            },
+        );
+    }
+
+    /// Look up an admin record. Returns `None` for addresses that were never
+    /// added or have been revoked.
+    pub fn get_admin(env: Env, admin: Address) -> Option<AdminUser> {
+        Self::read_admin(&env, &admin)
+    }
+
+    /// True when the address holds an active admin record (any role).
+    pub fn is_admin(env: Env, admin: Address) -> bool {
+        Self::is_active(&env, &admin)
+    }
+
+    /// Require the caller to authenticate and hold an active admin record.
+    /// Panics with "unauthorized admin" otherwise.
+    pub fn authorize(env: Env, admin: Address) {
+        admin.require_auth();
+        if !Self::is_active(&env, &admin) {
+            panic!("unauthorized admin");
+        }
+    }
+
+    /// Deactivate an admin without removing it from the roster. SuperAdmin only.
+    /// The SuperAdmin cannot deactivate their own record.
+    pub fn deactivate_admin(env: Env, caller: Address, admin: Address) {
+        caller.require_auth();
+        Self::require_super_admin(&env, &caller);
+        if admin == Self::super_admin(&env) {
+            panic!("cannot deactivate super admin");
+        }
+        let mut user = Self::read_admin(&env, &admin).unwrap_or_else(|| panic!("admin not found"));
+        user.active = false;
+        Self::save(&env, user);
+
+        env.events().publish(
+            ("ADMIN_AUTH", "admin_deactivated"),
+            AdminDeactivatedEvent { admin },
+        );
+    }
+
+    /// Re-enable a previously deactivated admin. SuperAdmin only.
+    pub fn reactivate_admin(env: Env, caller: Address, admin: Address) {
+        caller.require_auth();
+        Self::require_super_admin(&env, &caller);
+        let mut user = Self::read_admin(&env, &admin).unwrap_or_else(|| panic!("admin not found"));
+        user.active = true;
+        Self::save(&env, user);
+
+        env.events().publish(
+            ("ADMIN_AUTH", "admin_reactivated"),
+            AdminReactivatedEvent { admin },
+        );
+    }
+
+    /// Number of live roster slots (including the SuperAdmin at slot 0).
+    pub fn admin_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::AdminCount)
+            .unwrap_or(0)
+    }
+
+    /// Return up to `limit` roster addresses starting at slot `offset`.
+    /// `limit` is capped at `MAX_PAGE_SIZE`; out-of-range offsets return an
+    /// empty page.
+    pub fn list_admins(env: Env, offset: u32, limit: u32) -> Vec<Address> {
+        let count = Self::admin_count(env.clone());
+        let end = offset
+            .saturating_add(limit.min(MAX_PAGE_SIZE))
+            .min(count);
+        let mut page = Vec::new(&env);
+        for slot in offset..end {
+            let addr: Address = env
+                .storage()
+                .persistent()
+                .get(&DataKey::AdminAt(slot))
+                .unwrap();
+            page.push_back(addr);
+        }
+        page
+    }
+}
+
+// ── Internal helpers ─────────────────────────────────────────────────────────
+
+impl AdminAuthContract {
+    fn read_admin(env: &Env, admin: &Address) -> Option<AdminUser> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Admin(admin.clone()))
+    }
+
+    fn is_active(env: &Env, admin: &Address) -> bool {
+        match Self::read_admin(env, admin) {
+            Some(user) => user.active,
+            None => false,
+        }
+    }
+
+    fn super_admin(env: &Env) -> Address {
+        env.storage().instance().get(&DataKey::SuperAdmin).unwrap()
+    }
+
+    /// Panics with "not super admin" unless `caller` is the stored SuperAdmin
+    /// and holds an active SuperAdmin record.
+    fn require_super_admin(env: &Env, caller: &Address) {
+        let is_stored = *caller == Self::super_admin(env);
+        let has_role = match Self::read_admin(env, caller) {
+            Some(user) => user.active && user.role == AdminRole::SuperAdmin,
+            None => false,
+        };
+        if !(is_stored && has_role) {
+            panic!("not super admin");
+        }
+    }
+
+    fn save(env: &Env, user: AdminUser) {
+        let key = DataKey::Admin(user.admin.clone());
+        env.storage().persistent().set(&key, &user);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD_LEDGERS, TTL_BUMP_LEDGERS);
+    }
+
+    /// Write `admin` into the next free roster slot and bump the count.
+    fn append_slot(env: &Env, admin: &Address) {
+        let count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminCount)
+            .unwrap_or(0);
+        env.storage()
+            .persistent()
+            .set(&DataKey::AdminAt(count), admin);
+        Self::extend_admin_at_ttl(env, count);
+        env.storage()
+            .instance()
+            .set(&DataKey::AdminCount, &(count + 1));
+    }
+
+    fn extend_admin_at_ttl(env: &Env, slot: u32) {
+        env.storage().persistent().extend_ttl(
+            &DataKey::AdminAt(slot),
+            TTL_THRESHOLD_LEDGERS,
+            TTL_BUMP_LEDGERS,
+        );
+    }
+}
