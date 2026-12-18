@@ -26,7 +26,7 @@ export class Merchant {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Index({ unique: true })
+  @Index('UQ_merchants_email', { unique: true })
   @Column({ type: 'varchar', length: 255 })
   email: string;
 

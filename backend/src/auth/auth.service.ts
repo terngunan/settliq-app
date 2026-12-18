@@ -28,6 +28,9 @@ const API_KEY_PREFIX = 'sk_live_';
 /** Lifetime of a password reset token: 1 hour. */
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 
+/** PostgreSQL unique_violation error code. */
+const PG_UNIQUE_VIOLATION = '23505';
+
 /** Result of generating or rotating an API key. The plaintext key is only returned once. */
 export interface GeneratedApiKey {
   apiKey: string;
@@ -56,8 +59,35 @@ export class AuthService {
       status: MerchantStatus.PENDING,
     });
 
-    const saved = await this.merchantsRepo.save(merchant);
+    let saved: Merchant;
+    try {
+      saved = await this.merchantsRepo.save(merchant);
+    } catch (error) {
+      if (this.isEmailUniqueViolation(error)) {
+        throw new ConflictException('Email already registered');
+      }
+      throw error;
+    }
     return this.issueTokenPair(saved);
+  }
+
+  /**
+   * Returns true when the error is a PostgreSQL unique violation on the
+   * merchant email constraint. Unrelated database errors return false so
+   * they propagate unchanged.
+   */
+  private isEmailUniqueViolation(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const err = error as {
+      code?: string;
+      constraint?: string;
+      driverError?: { code?: string; constraint?: string };
+    };
+    const code = err.code ?? err.driverError?.code;
+    if (code !== PG_UNIQUE_VIOLATION) return false;
+    const constraint = err.constraint ?? err.driverError?.constraint;
+    if (!constraint) return true;
+    return constraint.toLowerCase().includes('email');
   }
 
   async login(dto: LoginDto): Promise<AuthTokenResponseDto> {
@@ -222,21 +252,6 @@ export class AuthService {
 
   /**
    * Looks up a merchant by API key in O(1) via an indexed SHA-256 lookup hash,
-   * then verifies the bcrypt hash on only that one candidate record.
    *
-   * The previous implementation scanned every merchant with an API key and ran
-   * bcrypt.compare sequentially (~250ms × N), making it trivially exploitable
-   * as a DoS vector: a single unauthenticated request with any x-api-key header
-   * would block the event loop for seconds (100 merchants → ~25 s).
-   *
-   * Requires the `apiKeyLookupHash` column (SHA-256 of the raw key) to be
-   * populated atomically alongside `apiKeyHash` when a key is issued or rotated.
-   */
-  async findMerchantByApiKey(rawKey: string): Promise<Merchant | null> {
-    const lookupHash = crypto.createHash('sha256').update(rawKey).digest('hex');
 
-    const merchant = await this.merchantsRepo.findOne({
-      where: { apiKeyLookupHash: lookupHash },
-      wi
-
-/* … truncated 73 chars — edit only what you need near the top … */
+/* … truncated 884 chars — edit only what you need near the top … */
