@@ -112,24 +112,63 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
-      # `make check-wasm-size` depends on `make build-optimised`, which shells
-      # out to wasm-opt. Installed the same way deploy.yml does it.
       - name: Install wasm-opt
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y binaryen
 
-      # Builds every workspace contract to wasm, runs wasm-opt -Oz over the
-      # output, and fails when any contract exceeds the 64 KB Soroban deploy
-      # limit. deploy.yml already gates this on `main`; running it here means a
+      # Builds the wasm32v1-none release WASMs, the same target deploy.yml uses.
+      - name: Build WASM contracts
+        working-directory: settliq_contracts
+        run: cargo build --target wasm32v1-none --release
+
+      # Every workspace member must produce exactly one WASM named after its
+      # crate (hyphens become underscores). Fails if any expected file is
+      # missing, so the upload below never ships an incomplete set.
+      - name: Verify expected WASM artifact set
+        working-directory: settliq_contracts
+        run: |
+          missing=0
+          for crate in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | tr '-' '_'); do
+            wasm="target/wasm32v1-none/release/${crate}.wasm"
+            if [ ! -s "$wasm" ]; then
+              echo "MISSING  $wasm"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+      - name: Optimise WASM with wasm-opt -Oz
+        working-directory: settliq_contracts
+        run: |
+          for wasm in target/wasm32v1-none/release/*.wasm; do
+            echo "Optimising $wasm"
+            wasm-opt -Oz --output "$wasm" "$wasm"
+          done
+
+      # Fails when any contract exceeds the 64 KB Soroban deploy limit, so a
       # pull request that grows a contract past the limit is caught before it
-      # merges rather than after.
-      - name: Build WASM and check size budget
-        run: make check-wasm-size
+      # merges rather than after. Mirrors the gate in deploy.yml.
+      - name: Enforce 64 KB WASM size limit
+        working-directory: settliq_contracts
+        run: |
+          LIMIT=65536
+          failed=0
+          for wasm in target/wasm32v1-none/release/*.wasm; do
+            size=$(wc -c < "$wasm")
+            if [ "$size" -gt "$LIMIT" ]; then
+              echo "FAIL  $wasm  ${size}B  (limit ${LIMIT}B)"
+              failed=1
+            else
+              echo "OK    $wasm  ${size}B"
+            fi
+          done
+          [ "$failed" -eq 0 ] || exit 1
 
       - name: Upload WASM artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wasm-contracts
           path: settliq_contracts/target/wasm32v1-none/release/*.wasm
+          if-no-files-found: error
           retention-days: 30
