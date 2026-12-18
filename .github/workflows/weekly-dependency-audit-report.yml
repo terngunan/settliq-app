@@ -31,17 +31,49 @@ jobs:
         working-directory: backend
         run: pnpm install --no-frozen-lockfile
 
+      # Each scan status is one of:
+      #   FINDINGS   - scanner ran and reported advisories
+      #   CLEAN      - scanner ran with exit 0 and reported nothing
+      #   INCOMPLETE - scanner exited non-zero without reporting findings (e.g. network failure)
       - name: Generate backend audit report
         working-directory: backend
-        run: pnpm audit --audit-level=high 2>&1 | tee ../backend-audit-report.txt || true
+        run: |
+          code=0
+          pnpm audit --audit-level=high > ../backend-audit-report.txt 2>&1 || code=$?
+          cat ../backend-audit-report.txt
+          if grep -Eq '[0-9]+ vulnerabilit(y|ies) found' ../backend-audit-report.txt; then
+            echo "FINDINGS" > ../backend-audit-status.txt
+          elif [ "$code" -eq 0 ]; then
+            echo "CLEAN" > ../backend-audit-status.txt
+          else
+            echo "INCOMPLETE" > ../backend-audit-status.txt
+          fi
 
       - name: Generate Rust contracts audit report
         working-directory: settliq_contracts
-        run: cargo audit 2>&1 | tee ../rust-audit-report.txt || true
+        run: |
+          code=0
+          cargo audit > ../rust-audit-report.txt 2>&1 || code=$?
+          cat ../rust-audit-report.txt
+          if grep -Eq '^Crate:' ../rust-audit-report.txt; then
+            echo "FINDINGS" > ../rust-audit-status.txt
+          elif [ "$code" -eq 0 ]; then
+            echo "CLEAN" > ../rust-audit-status.txt
+          else
+            echo "INCOMPLETE" > ../rust-audit-status.txt
+          fi
 
       - name: Combine audit reports
         run: |
+          backend_status=$(cat backend-audit-status.txt 2>/dev/null || echo "INCOMPLETE")
+          rust_status=$(cat rust-audit-status.txt 2>/dev/null || echo "INCOMPLETE")
           echo "# Weekly Dependency Audit Report" > audit-report.txt
+          echo "" >> audit-report.txt
+          echo "## Scan Status" >> audit-report.txt
+          echo "- Backend (pnpm audit): $backend_status" >> audit-report.txt
+          echo "- Rust Contracts (cargo audit): $rust_status" >> audit-report.txt
+          echo "" >> audit-report.txt
+          echo "INCOMPLETE means the scanner did not finish; it is not a clean result." >> audit-report.txt
           echo "" >> audit-report.txt
           echo "## Backend (pnpm audit)" >> audit-report.txt
           cat backend-audit-report.txt >> audit-report.txt
@@ -61,3 +93,13 @@ jobs:
           to: ${{ secrets.EMAIL_ADMIN }}
           from: ${{ secrets.EMAIL_FROM != '' && secrets.EMAIL_FROM || secrets.EMAIL_SMTP_USER }}
           secure: ${{ secrets.EMAIL_SMTP_SECURE }}
+
+      - name: Fail if any scan was incomplete
+        if: always()
+        run: |
+          backend_status=$(cat backend-audit-status.txt 2>/dev/null || echo "INCOMPLETE")
+          rust_status=$(cat rust-audit-status.txt 2>/dev/null || echo "INCOMPLETE")
+          if [ "$backend_status" = "INCOMPLETE" ] || [ "$rust_status" = "INCOMPLETE" ]; then
+            echo "::error::A dependency scan did not complete (backend: $backend_status, rust: $rust_status)"
+            exit 1
+          fi
