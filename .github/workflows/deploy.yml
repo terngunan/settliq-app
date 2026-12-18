@@ -73,6 +73,10 @@ jobs:
     name: Deploy to Testnet
     needs: build-wasm
     if: github.ref == 'refs/heads/main'
+    # One rollout per network at a time; a running deploy is never cancelled.
+    concurrency:
+      group: deploy-testnet
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     outputs:
       admin_auth_id: ${{ steps.deploy.outputs.admin_auth_id }}
@@ -312,6 +316,10 @@ jobs:
     name: Deploy to Mainnet
     needs: build-wasm
     if: startsWith(github.ref, 'refs/tags/v')
+    # One rollout per network at a time; a running deploy is never cancelled.
+    concurrency:
+      group: deploy-mainnet
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment:
       name: mainnet
