@@ -110,16 +110,21 @@ impl AdminAuthContract {
     }
 
     /// Add an admin to the separate credential store. SuperAdmin only.
-    /// If the address is already an admin, its role is updated and a distinct
-    /// `AdminRoleChangedEvent` is emitted instead of `AdminAddedEvent`, so
-    /// off-chain consumers can distinguish new grants from privilege changes.
+    /// If the address is already an admin with the same role, this is a no-op
+    /// (no write, no event) so repeated assignments are idempotent. If the role
+    /// differs, it is updated and a distinct `AdminRoleChangedEvent` is emitted
+    /// instead of `AdminAddedEvent`, so off-chain consumers can distinguish new
+    /// grants from privilege changes.
     pub fn add_admin(env: Env, caller: Address, admin: Address, role: AdminRole) {
         caller.require_auth();
         Self::require_super_admin(&env, &caller);
         let existing: Option<AdminUser> = env.storage().persistent().get(&DataKey::Admin(admin.clone()));
-        let is_new = existing.is_none();
-        if let Some(ref old_user) = existing {
-            // Role update on an existing admin — emit a distinct event.
+        if let Some(old_user) = existing {
+            // Same role repeated: nothing changed, so emit nothing.
+            if old_user.role == role {
+                return;
+            }
+            // Genuine role change on an existing admin — emit a distinct event.
             Self::save(
                 &env,
                 AdminUser {
@@ -132,7 +137,7 @@ impl AdminAuthContract {
                 ("ADMIN_AUTH", "admin_role_changed"),
                 AdminRoleChangedEvent {
                     admin,
-                    old_role: old_user.role.clone(),
+                    old_role: old_user.role,
                     new_role: role,
                 },
             );
@@ -166,7 +171,6 @@ impl AdminAuthContract {
                 },
             );
         }
-        let _ = is_new; // suppress unused warning
     }
 
     /// Remove an admin from the credential store. SuperAdmin only.
