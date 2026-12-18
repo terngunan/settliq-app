@@ -78,12 +78,15 @@ export class WaitlistService {
   async exportCsv(options: ExportCsvOptions = {}): Promise<string> {
     const where: FindOptionsWhere<WaitlistEntry> = {};
 
-    if (options.dateFrom && options.dateTo) {
-      where.createdAt = Between(new Date(options.dateFrom), new Date(options.dateTo));
-    } else if (options.dateFrom) {
-      where.createdAt = Between(new Date(options.dateFrom), new Date());
-    } else if (options.dateTo) {
-      where.createdAt = Between(new Date(0), new Date(options.dateTo));
+    const dateFrom = options.dateFrom ? new Date(options.dateFrom) : undefined;
+    const dateTo = options.dateTo ? this.toInclusiveUpperBound(options.dateTo) : undefined;
+
+    if (dateFrom && dateTo) {
+      where.createdAt = Between(dateFrom, dateTo);
+    } else if (dateFrom) {
+      where.createdAt = Between(dateFrom, new Date());
+    } else if (dateTo) {
+      where.createdAt = Between(new Date(0), dateTo);
     }
 
     if (options.country) {
@@ -112,6 +115,15 @@ export class WaitlistService {
     );
 
     return [header, ...rows].join('\n');
+  }
+
+  /** A date-only upper bound (YYYY-MM-DD) includes the whole UTC day. */
+  private toInclusiveUpperBound(value: string): Date {
+    const date = new Date(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return new Date(date.getTime() + 24 * 60 * 60 * 1000 - 1);
+    }
+    return date;
   }
 
   private generateReferralCode(): string {
