@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { DataSource, DataSourceOptions } from 'typeorm';
 import { Merchant } from './merchants/entities/merchant.entity';
 import { RefreshToken } from './auth/refresh-token.entity';
