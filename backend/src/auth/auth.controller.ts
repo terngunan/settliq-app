@@ -75,7 +75,7 @@ export class AuthController {
   @ApiOperation({ summary: 'Reset password using a reset token' })
   @ApiOkResponse({ description: 'Password reset successful' })
   resetPassword(@Body() dto: ResetPasswordDto) {
-    return this.authService.resetPassword(dto.token, dto.newPassword);
+    return this.authService.resetPassword(dto.token, dto.password);
   }
 
   @Get('me')
