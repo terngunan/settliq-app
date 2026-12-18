@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Logger, Query, Req, Res, UseGuards } from '@nestjs/common';
 import {
   ApiTags,
   ApiBearerAuth,
@@ -6,7 +6,7 @@ import {
   ApiQuery,
   ApiProduces,
 } from '@nestjs/swagger';
-import { Response } from 'express';
+import { Request, Response } from 'express';
 import { WaitlistService } from '../waitlist/waitlist.service';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -43,6 +43,8 @@ function parseIsoDate(name: string, value?: string): Date | undefined {
 @Roles(MerchantRole.ADMIN)
 @Controller('admin/waitlist')
 export class AdminWaitlistController {
+  private readonly logger = new Logger(AdminWaitlistController.name);
+
   constructor(private readonly waitlistService: WaitlistService) {}
 
   /**
@@ -76,6 +78,7 @@ export class AdminWaitlistController {
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
     @Query('includeUnsubscribed') includeUnsubscribed?: string,
+    @Req() req?: Request,
     @Res({ passthrough: true }) res?: Response,
   ): Promise<string> {
     const from = parseIsoDate('dateFrom', dateFrom);
@@ -84,12 +87,40 @@ export class AdminWaitlistController {
       throw new BadRequestException('dateFrom must not be after dateTo');
     }
 
-    const csv = await this.waitlistService.exportCsv({
-      country,
-      dateFrom,
-      dateTo,
-      includeUnsubscribed: parseBooleanFlag('includeUnsubscribed', includeUnsubscribed),
-    });
+    const includeUnsubscribedFlag = parseBooleanFlag('includeUnsubscribed', includeUnsubscribed);
+
+    // Audit: record actor, filter summary and outcome only. Never log exported rows or request credentials.
+    const audit = {
+      event: 'waitlist.export',
+      actorId: (req?.user as { merchantId?: string } | undefined)?.merchantId ?? null,
+      filters: {
+        country: country ?? null,
+        dateFrom: dateFrom ?? null,
+        dateTo: dateTo ?? null,
+        includeUnsubscribed: includeUnsubscribedFlag,
+      },
+    };
+
+    let csv: string;
+    try {
+      csv = await this.waitlistService.exportCsv({
+        country,
+        dateFrom,
+        dateTo,
+        includeUnsubscribed: includeUnsubscribedFlag,
+      });
+    } catch (err) {
+      this.logger.warn(
+        JSON.stringify({
+          ...audit,
+          outcome: 'failure',
+          errorName: err instanceof Error ? err.name : 'UnknownError',
+        }),
+      );
+      throw err;
+    }
+
+    this.logger.log(JSON.stringify({ ...audit, outcome: 'success' }));
 
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="waitlist-export.csv"');
