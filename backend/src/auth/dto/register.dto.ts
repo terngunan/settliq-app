@@ -11,7 +11,9 @@ export class RegisterDto {
 
   @ApiProperty({ example: 'user@example.com' })
   @IsEmail()
-  @Transform(({ value }) => value?.trim().toLowerCase())
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
   email: string;
 
   @ApiProperty({ example: 'SecurePass123!', minLength: 8, maxLength: 72 })
