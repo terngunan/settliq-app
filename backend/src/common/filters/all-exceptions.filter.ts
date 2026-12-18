@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Request, Response } from 'express';
 
 @Catch()
@@ -16,6 +17,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
+    const requestId = randomUUID();
 
     let status: number;
     let message: unknown;
@@ -38,15 +40,20 @@ export class AllExceptionsFilter implements ExceptionFilter {
       message = 'Internal server error';
 
       const stack = exception instanceof Error ? exception.stack : undefined;
+      // Log the route pattern (or path without query string) so raw query
+      // values never reach the logs.
+      const route = request.route?.path ?? request.path;
       this.logger.error(
-        `${request.method} ${request.url}`,
+        `requestId=${requestId} ${request.method} ${route}`,
         stack,
       );
     }
 
+    response.setHeader('X-Request-Id', requestId);
     response.status(status).json({
       statusCode: status,
       message,
+      requestId,
       timestamp: new Date().toISOString(),
     });
   }
