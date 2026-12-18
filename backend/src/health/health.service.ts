@@ -64,7 +64,9 @@ export class HealthService {
     const start = Date.now();
     const horizonUrl =
       this.config.get<string>('STELLAR_HORIZON_URL') ?? 'https://horizon.stellar.org';
-    const timeoutMs = this.config.get<number>('STELLAR_HEALTH_TIMEOUT_MS', 5000);
+    const timeoutMs = this.parseTimeoutMs(
+      this.config.get<number | string>('STELLAR_HEALTH_TIMEOUT_MS', 5000),
+    );
 
     try {
       const res = await fetch(`${horizonUrl}`, {
@@ -88,5 +90,17 @@ export class HealthService {
         message: err instanceof Error ? err.message : 'Stellar Horizon unreachable',
       };
     }
+  }
+
+  /**
+   * Environment values arrive as strings. Accept only positive integers
+   * (milliseconds); blank, negative, fractional or non-numeric values fall
+   * back to the default timeout.
+   */
+  private parseTimeoutMs(value: number | string | undefined): number {
+    const DEFAULT_TIMEOUT_MS = 5000;
+    // Number('') and Number('  ') are 0, so blank values fall through to the default.
+    const parsed = Number(value);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_TIMEOUT_MS;
   }
 }
