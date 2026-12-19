@@ -37,10 +37,10 @@ fn test_initial_stats_are_zero() {
 #[test]
 fn test_record_merchant_and_payment() {
     let (_env, client, admin) = setup();
-    client.record_merchant(&admin);
-    client.record_payment(&admin, &10_000_000i128, &true);
-    client.record_payment(&admin, &5_000_000i128, &true);
-    client.record_payment(&admin, &7_000_000i128, &false);
+    client.record_merchant(&admin, &1u64);
+    client.record_payment(&admin, &10_000_000i128, &true, &1u64);
+    client.record_payment(&admin, &5_000_000i128, &true, &2u64);
+    client.record_payment(&admin, &7_000_000i128, &false, &3u64);
 
     let stats = client.stats();
     assert_eq!(stats.total_merchants, 1);
@@ -52,7 +52,7 @@ fn test_record_merchant_and_payment() {
 #[test]
 fn test_record_payment_increments_total_payments_by_one() {
     let (_env, client, admin) = setup();
-    client.record_payment(&admin, &1_000_000i128, &true);
+    client.record_payment(&admin, &1_000_000i128, &true, &1u64);
     assert_eq!(client.stats().total_payments, 1);
 }
 
@@ -60,8 +60,8 @@ fn test_record_payment_increments_total_payments_by_one() {
 fn test_record_payment_n_times_yields_count_n() {
     let (_env, client, admin) = setup();
     let n = 5u32;
-    for _ in 0..n {
-        client.record_payment(&admin, &1_000_000i128, &true);
+    for i in 0..n {
+        client.record_payment(&admin, &1_000_000i128, &true, &(i as u64 + 1));
     }
     assert_eq!(client.stats().total_payments, n);
 }
@@ -69,7 +69,7 @@ fn test_record_payment_n_times_yields_count_n() {
 #[test]
 fn test_record_merchant_emits_event() {
     let (env, client, admin) = setup();
-    client.record_merchant(&admin);
+    client.record_merchant(&admin, &1u64);
 
     let events = env.events().all();
     let last = events.last().unwrap();
@@ -89,7 +89,7 @@ fn test_record_merchant_emits_event() {
 #[test]
 fn test_record_payment_emits_event() {
     let (env, client, admin) = setup();
-    client.record_payment(&admin, &10_000_000i128, &true);
+    client.record_payment(&admin, &10_000_000i128, &true, &1u64);
 
     let events = env.events().all();
     let last = events.last().unwrap();
@@ -108,6 +108,76 @@ fn test_record_payment_emits_event() {
             expected.into_val(&env),
         )
     );
+}
+
+#[test]
+fn test_record_merchant_is_idempotent_for_repeated_event_id() {
+    let (_env, client, admin) = setup();
+    client.record_merchant(&admin, &42u64);
+    assert_eq!(client.stats().total_merchants, 1);
+
+    // Replaying the same source event must not change totals.
+    client.record_merchant(&admin, &42u64);
+    assert_eq!(client.stats().total_merchants, 1);
+
+    // A distinct source event still increments the metric.
+    client.record_merchant(&admin, &43u64);
+    assert_eq!(client.stats().total_merchants, 2);
+}
+
+#[test]
+fn test_record_payment_is_idempotent_for_repeated_event_id() {
+    let (_env, client, admin) = setup();
+    client.record_payment(&admin, &10_000_000i128, &true, &7u64);
+    let stats = client.stats();
+    assert_eq!(stats.total_payments, 1);
+    assert_eq!(stats.total_settled_volume_usd, 10_000_000);
+    assert_eq!(stats.active_payments_24h, 1);
+
+    // Replaying the same source event leaves every metric unchanged.
+    client.record_payment(&admin, &10_000_000i128, &true, &7u64);
+    let stats = client.stats();
+    assert_eq!(stats.total_payments, 1);
+    assert_eq!(stats.total_settled_volume_usd, 10_000_000);
+    assert_eq!(stats.active_payments_24h, 1);
+
+    // A distinct source event continues to increase the appropriate metrics.
+    client.record_payment(&admin, &5_000_000i128, &true, &8u64);
+    let stats = client.stats();
+    assert_eq!(stats.total_payments, 2);
+    assert_eq!(stats.total_settled_volume_usd, 15_000_000);
+    assert_eq!(stats.active_payments_24h, 2);
+}
+
+#[test]
+fn test_fractional_usd_volume_uses_canonical_scale() {
+    let (env, client, admin) = setup();
+    // Canonical denomination is USD cents (2 decimal places), so $12.34 is
+    // encoded as 1234. The same scaled value must appear in the emitted event
+    // and in the queried totals.
+    let amount_cents: i128 = 1_234;
+    client.record_payment(&admin, &amount_cents, &true, &1u64);
+
+    let events = env.events().all();
+    let last = events.last().unwrap();
+    let expected = PaymentRecordedEvent {
+        amount_usd: amount_cents,
+        settled: true,
+        total_payments: 1,
+        total_settled_volume_usd: amount_cents,
+        active_payments_24h: 1,
+    };
+    assert_eq!(
+        last,
+        (
+            client.address.clone(),
+            (Symbol::new(&env, "payment"),).into_val(&env),
+            expected.into_val(&env),
+        )
+    );
+
+    let stats = client.stats();
+    assert_eq!(stats.total_settled_volume_usd, amount_cents);
 }
 
 #[test]
@@ -133,7 +203,7 @@ fn test_set_partner_ok_emits_event() {
 fn test_record_merchant_requires_admin() {
     let (env, client, _admin) = setup();
     let attacker = Address::generate(&env);
-    client.record_merchant(&attacker);
+    client.record_merchant(&attacker, &1u64);
 }
 
 #[test]
@@ -141,7 +211,7 @@ fn test_record_merchant_requires_admin() {
 fn test_record_payment_requires_admin() {
     let (env, client, _admin) = setup();
     let attacker = Address::generate(&env);
-    client.record_payment(&attacker, &100i128, &true);
+    client.record_payment(&attacker, &100i128, &true, &1u64);
 }
 
 #[test]
@@ -165,8 +235,8 @@ fn test_active_payments_24h_resets_after_bucket_rollover() {
     let (env, client, admin) = setup();
 
     // Record payments in the first 24h bucket.
-    client.record_payment(&admin, &1_000_000i128, &true);
-    client.record_payment(&admin, &2_000_000i128, &true);
+    client.record_payment(&admin, &1_000_000i128, &true, &1u64);
+    client.record_payment(&admin, &2_000_000i128, &true, &2u64);
     assert_eq!(client.stats().active_payments_24h, 2);
 
     // Advance the ledger into the next ACTIVE_WINDOW_LEDGERS bucket. The
@@ -179,7 +249,7 @@ fn test_active_payments_24h_resets_after_bucket_rollover() {
 
     // Payments recorded after the rollover accrue to the new bucket without
     // resurrecting the previous bucket's count.
-    client.record_payment(&admin, &3_000_000i128, &true);
+    client.record_payment(&admin, &3_000_000i128, &true, &3u64);
     assert_eq!(client.stats().active_payments_24h, 1);
 
     // Net totals are unaffected by the bucket rollover.
@@ -204,8 +274,9 @@ fn test_bucket_rollover_constant_storage_footprint_across_10_periods() {
 
         // Record a distinct count per period so we can tell buckets apart.
         let payments_this_period = period + 1; // 1, 2, …, 10
-        for _ in 0..payments_this_period {
-            client.record_payment(&admin, &1_000_000i128, &true);
+        for i in 0..payments_this_period {
+            let event_id = (period as u64) * 100 + (i as u64) + 1;
+            client.record_payment(&admin, &1_000_000i128, &true, &event_id);
         }
 
         // Stats reflect only the current period's count.
@@ -246,7 +317,7 @@ fn test_bucket_rollover_constant_storage_footprint_across_10_periods() {
 fn test_large_bucket_gap_resets_active_count() {
     let (env, client, admin) = setup();
 
-    client.record_payment(&admin, &1_000_000i128, &true);
+    client.record_payment(&admin, &1_000_000i128, &true, &1u64);
     assert_eq!(client.stats().active_payments_24h, 1);
 
     // Jump forward by 5 full windows.
@@ -254,7 +325,7 @@ fn test_large_bucket_gap_resets_active_count() {
         .set_sequence_number(5 * ACTIVE_WINDOW_LEDGERS + 1);
     assert_eq!(client.stats().active_payments_24h, 0);
 
-    client.record_payment(&admin, &1_000_000i128, &true);
+    client.record_payment(&admin, &1_000_000i128, &true, &2u64);
     assert_eq!(client.stats().active_payments_24h, 1);
     assert_eq!(client.stats().total_payments, 2);
 }
