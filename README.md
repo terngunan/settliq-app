@@ -95,3 +95,6 @@ Grafana/Loki/Promtail configs under [`grafana/`](grafana/) and [`docker-compose.
 
 <!-- handsoff-issue-290 -->
 - #290: payment_escrow: dispute entry point accepts unbounded _reason string parameter
+
+<!-- handsoff-issue-393 -->
+- #393: escrow: Distinguish partial release from final release in event consumers
