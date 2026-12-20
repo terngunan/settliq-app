@@ -2,8 +2,10 @@
 
 #[cfg(test)]
 mod admin_tests;
+#[cfg(test)]
+mod allowlist_event_tests;
 
-use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env, Vec};
+use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env, Symbol, Vec};
 
 #[contracttype]
 #[derive(Clone)]
@@ -30,6 +32,14 @@ pub struct FeeDistributedEvent {
 pub struct AdminTransferredEvent {
     pub old_admin: Address,
     pub new_admin: Address,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenAllowlistChangedEvent {
+    pub token: Address,
+    /// "added" or "removed".
+    pub action: Symbol,
 }
 
 #[contract]
@@ -132,8 +142,9 @@ impl FeeDistributorContract {
             .get(&DataKey::AllowedTokens)
             .unwrap_or(Vec::new(&env));
         if !allowed.contains(&token) {
-            allowed.push_back(token);
+            allowed.push_back(token.clone());
             env.storage().instance().set(&DataKey::AllowedTokens, &allowed);
+            Self::publish_allowlist_change(&env, token, "added");
         }
     }
 
@@ -147,12 +158,19 @@ impl FeeDistributorContract {
             .get(&DataKey::AllowedTokens)
             .unwrap_or(Vec::new(&env));
         let mut updated: Vec<Address> = Vec::new(&env);
+        let mut removed = false;
         for t in allowed.iter() {
             if t != token {
                 updated.push_back(t);
+            } else {
+                removed = true;
             }
         }
+        if !removed {
+            return;
+        }
         env.storage().instance().set(&DataKey::AllowedTokens, &updated);
+        Self::publish_allowlist_change(&env, token, "removed");
     }
 
     pub fn get_allowed_tokens(env: Env) -> Vec<Address> {
@@ -160,5 +178,18 @@ impl FeeDistributorContract {
             .instance()
             .get(&DataKey::AllowedTokens)
             .unwrap_or(Vec::new(&env))
+    }
+
+    fn publish_allowlist_change(env: &Env, token: Address, action: &str) {
+        env.events().publish(
+            (
+                Symbol::new(env, "FEE_DISTRIBUTOR"),
+                Symbol::new(env, "token_allowlist_changed"),
+            ),
+            TokenAllowlistChangedEvent {
+                token,
+                action: Symbol::new(env, action),
+            },
+        );
     }
 }
