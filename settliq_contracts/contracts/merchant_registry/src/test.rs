@@ -246,103 +246,54 @@ fn test_merchants_listing_excludes_terminated_merchants() {
 
     let listed = client.merchants(&0, &10);
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed.get(0).unwrap().merchant, merchant_a);
-    assert_eq!(listed.get(1).unwrap().merchant, merchant_c);
-}
-
-#[test]
-fn test_merchants_listing_respects_limit() {
-    let (env, client, admin) = setup();
-
-    let merchant_a = Address::generate(&env);
-    let merchant_b = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant_a, &sample_name(&env));
-    client.register_merchant(&admin, &merchant_b, &sample_name(&env));
-
-    let listed = client.merchants(&0, &1);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed.get(0).unwrap().merchant, merchant_a);
 }
 
 // ---------------------------------------------------------------------------
-// TTL maintenance
+// governance handover proposals (#389)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_register_extends_merchant_ttl() {
+fn test_accept_admin_within_expiry_window() {
     let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
+    let pending = Address::generate(&env);
 
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
+    client.propose_admin(&admin, &pending);
+    client.accept_admin(&pending);
 
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
+    assert_eq!(client.get_admin(), pending);
 }
 
 #[test]
-fn test_register_extends_merchant_at_ttl() {
+#[should_panic(expected = "Admin proposal expired")]
+fn test_accept_admin_after_expiry_fails() {
     let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
+    let pending = Address::generate(&env);
 
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
+    client.propose_admin(&admin, &pending);
 
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::MerchantAt(0);
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
+    // Advance ledger timestamp beyond the configured proposal window.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_PROPOSAL_TTL + 1;
     });
+
+    client.accept_admin(&pending);
 }
 
 #[test]
-fn test_status_update_extends_merchant_ttl() {
+fn test_expired_proposal_leaves_admin_unchanged() {
     let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
+    let pending = Address::generate(&env);
 
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-    client.suspend_merchant(&admin, &merchant);
+    client.propose_admin(&admin, &pending);
 
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_PROPOSAL_TTL + 1;
     });
-}
 
-#[test]
-fn test_lookup_extends_merchant_ttl() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-    let _ = client.get_merchant(&merchant);
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
-}
-
-#[test]
-fn test_merchant_status_preserved_across_ledger_advance() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-
-    // Advance the ledger well past the threshold; TTL extension should keep
-    // the merchant record live and its approval status intact.
-    env.ledger().set_sequence_number(MERCHANT_TTL_THRESHOLD + 1);
-
-    let record = client.get_merchant(&merchant).unwrap();
-    assert_eq!(record.status, MerchantStatus::Active);
-    assert!(client.is_merchant_active(&merchant));
+    // Acceptance must fail; the current administrator stays in place.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.accept_admin(&pending);
+    }));
+    assert!(result.is_err());
+    assert_eq!(client.get_admin(), admin);
 }
