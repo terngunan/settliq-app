@@ -209,6 +209,19 @@
       0%   { background-position: 200% 0; }
       100% { background-position: -200% 0; }
     }
+
+    @media (prefers-reduced-motion: reduce) {
+      .skeleton {
+        animation: none;
+        background: var(--border);
+      }
+
+      .dot.pulse,
+      .status-indicator.degraded,
+      .status-indicator.down {
+        animation: none;
+      }
+    }
   </style>
 </head>
 <body>
@@ -276,8 +289,6 @@
     const API_BASE = window.__API_BASE__ || '/api/status';
     const POLL_INTERVAL_MS = 60_000;
 
-    // ─── Component display config ──────────────────────────────────────────────
-    const COMPONENT_META = {
-      database:   { label: 'Database',         
+    // ─── Component display co
 
-/* … truncated 5301 chars — edit only what you need near the top … */
+/* … truncated 200 chars — edit only what you need near the top … */
