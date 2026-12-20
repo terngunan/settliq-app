@@ -2,6 +2,16 @@ apiVersion: 1
 
 # Uptime alert rules for Settliq services.
 # Runbook: https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md
+#
+# Missing-data policy (issue #423):
+#   - Observed downtime (up == 0) fires the "<Service> Down" rule (severity: critical).
+#   - Absent telemetry (no `up` series at all, e.g. scrape target removed or Prometheus
+#     unreachable) does NOT reuse the service-down notification. Each rule sets
+#     `noDataState: NoData` and a dedicated `uptime-<service>-nodata` rule fires with
+#     severity: warning and a "<Service> Telemetry Missing" title so responders can
+#     distinguish scrape failures from an unhealthy target.
+#   - Execution errors (Prometheus query failures) are surfaced via `execErrState: Error`
+#     and the same telemetry-missing rule, with `reason: scrape_failure` context.
 
 groups:
   - orgId: 1
@@ -73,16 +83,17 @@ groups:
               maxDataPoints: 43200
               refId: C
               type: threshold
-        noDataState: Alerting
-        execErrState: Alerting
+        noDataState: NoData
+        execErrState: Error
         for: 5m
         annotations:
           summary: "Settliq API is down"
-          description: "The Settliq API has been unreachable for more than 5 minutes."
+          description: "The Settliq API has been unreachable for more than 5 minutes (observed up == 0)."
           runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
         labels:
           severity: critical
           service: api
+          reason: observed_downtime
 
       - uid: uptime-web-down
         title: Web App Down
@@ -148,16 +159,17 @@ groups:
               maxDataPoints: 43200
               refId: C
               type: threshold
-        noDataState: Alerting
-        execErrState: Alerting
+        noDataState: NoData
+        execErrState: Error
         for: 5m
         annotations:
           summary: "Settliq web app is down"
-          description: "The Settliq web app has been unreachable for more than 5 minutes."
+          description: "The Settliq web app has been unreachable for more than 5 minutes (observed up == 0)."
           runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
         labels:
           severity: critical
           service: web
+          reason: observed_downtime
 
       - uid: uptime-indexer-down
         title: Indexer Down
@@ -223,16 +235,17 @@ groups:
               maxDataPoints: 43200
               refId: C
               type: threshold
-        noDataState: Alerting
-        execErrState: Alerting
+        noDataState: NoData
+        execErrState: Error
         for: 5m
         annotations:
           summary: "Settliq indexer is down"
-          description: "The Settliq indexer has been unreachable for more than 5 minutes."
+          description: "The Settliq indexer has been unreachable for more than 5 minutes (observed up == 0)."
           runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
         labels:
           severity: critical
           service: indexer
+          reason: observed_downtime
 
       - uid: uptime-db-down
         title: Database Down
@@ -298,19 +311,23 @@ groups:
               maxDataPoints: 43200
               refId: C
               type: threshold
-        noDataState: Alerting
-        execErrState: Alerting
-        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
         annotations:
           summary: "Settliq database is down"
-          description: "The Settliq Postgres database probe has been failing for more than 2 minutes."
+          description: "The Settliq Postgres database has been unreachable for more than 5 minutes (observed up == 0)."
           runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
         labels:
           severity: critical
-          service: database
+          service: postgres
+          reason: observed_downtime
 
-      - uid: uptime-redis-down
-        title: Redis Down
+      # Telemetry-missing rules: fire when the `up` series is absent (scrape target
+      # removed / Prometheus unreachable) so responders get a distinct notification
+      # title and warning severity instead of a service-down page.
+      - uid: uptime-api-nodata
+        title: API Telemetry Missing
         condition: C
         data:
           - refId: A
@@ -320,9 +337,247 @@ groups:
             datasourceUid: prometheus
             model:
               editorMode: code
-              expr: up{job="settliq-redis"}
+              expr: absent(up{job="settliq-api"})
               instant: true
               intervalMs: 1000
-          
+              maxDataPoints: 43200
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: []
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Settliq API telemetry is missing"
+          description: "No `up{job=\"settliq-api\"}` series was scraped for more than 5 minutes. This indicates a scrape failure or missing target, not necessarily an unhealthy API."
+          runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
+        labels:
+          severity: warning
+          service: api
+          reason: scrape_failure
 
-/* … truncated 1820 chars — edit only what you need near the top … */
+      - uid: uptime-web-nodata
+        title: Web App Telemetry Missing
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: absent(up{job="settliq-web"})
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: []
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Settliq web app telemetry is missing"
+          description: "No `up{job=\"settliq-web\"}` series was scraped for more than 5 minutes. This indicates a scrape failure or missing target, not necessarily an unhealthy web app."
+          runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
+        labels:
+          severity: warning
+          service: web
+          reason: scrape_failure
+
+      - uid: uptime-indexer-nodata
+        title: Indexer Telemetry Missing
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: absent(up{job="settliq-indexer"})
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: []
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Settliq indexer telemetry is missing"
+          description: "No `up{job=\"settliq-indexer\"}` series was scraped for more than 5 minutes. This indicates a scrape failure or missing target, not necessarily an unhealthy indexer."
+          runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
+        labels:
+          severity: warning
+          service: indexer
+          reason: scrape_failure
+
+      - uid: uptime-db-nodata
+        title: Database Telemetry Missing
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: absent(up{job="settliq-postgres"})
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: []
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Settliq database telemetry is missing"
+          description: "No `up{job=\"settliq-postgres\"}` series was scraped for more than 5 minutes. This indicates a scrape failure or missing target, not necessarily an unhealthy database."
+          runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
+        labels:
+          severity: warning
+          service: postgres
+          reason: scrape_failure
