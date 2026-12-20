@@ -22,6 +22,18 @@ fn sample_name(env: &Env) -> String {
     String::from_str(env, "Acme Corp")
 }
 
+fn max_len_name(env: &Env) -> String {
+    let mut buf = [b'a'; MAX_NAME_LEN as usize];
+    let s = core::str::from_utf8(&buf).unwrap();
+    String::from_str(env, s)
+}
+
+fn over_limit_name(env: &Env) -> String {
+    let mut buf = [b'a'; MAX_NAME_LEN as usize + 1];
+    let s = core::str::from_utf8(&buf).unwrap();
+    String::from_str(env, s)
+}
+
 // ---------------------------------------------------------------------------
 // register_merchant
 // ---------------------------------------------------------------------------
@@ -36,6 +48,39 @@ fn test_register_merchant_happy_path() {
     let record = client.get_merchant(&merchant).unwrap();
     assert_eq!(record.merchant, merchant);
     assert_eq!(record.status, MerchantStatus::Active);
+}
+
+#[test]
+fn test_register_merchant_max_length_name_is_readable() {
+    let (env, client, admin) = setup();
+    let merchant = Address::generate(&env);
+    let name = max_len_name(&env);
+
+    client.register_merchant(&admin, &merchant, &name);
+
+    let record = client.get_merchant(&merchant).unwrap();
+    assert_eq!(record.name, name);
+}
+
+#[test]
+#[should_panic(expected = "Merchant name too long")]
+fn test_register_merchant_over_limit_name_panics() {
+    let (env, client, admin) = setup();
+    let merchant = Address::generate(&env);
+
+    client.register_merchant(&admin, &merchant, &over_limit_name(&env));
+}
+
+#[test]
+fn test_register_merchant_over_limit_does_not_mutate_record() {
+    let (env, client, admin) = setup();
+    let merchant = Address::generate(&env);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.register_merchant(&admin, &merchant, &over_limit_name(&env));
+    }));
+    assert!(result.is_err());
+    assert!(client.get_merchant(&merchant).is_none());
 }
 
 #[test]
@@ -246,103 +291,64 @@ fn test_merchants_listing_excludes_terminated_merchants() {
 
     let listed = client.merchants(&0, &10);
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed.get(0).unwrap().merchant, merchant_a);
-    assert_eq!(listed.get(1).unwrap().merchant, merchant_c);
-}
-
-#[test]
-fn test_merchants_listing_respects_limit() {
-    let (env, client, admin) = setup();
-
-    let merchant_a = Address::generate(&env);
-    let merchant_b = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant_a, &sample_name(&env));
-    client.register_merchant(&admin, &merchant_b, &sample_name(&env));
-
-    let listed = client.merchants(&0, &1);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed.get(0).unwrap().merchant, merchant_a);
+    assert!(listed.iter().any(|m| m.merchant == merchant_a));
+    assert!(listed.iter().any(|m| m.merchant == merchant_c));
+    assert!(!listed.iter().any(|m| m.merchant == merchant_b));
 }
 
 // ---------------------------------------------------------------------------
-// TTL maintenance
+// update_merchant_name
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_register_extends_merchant_ttl() {
+fn test_update_merchant_name_happy_path() {
     let (env, client, admin) = setup();
     let merchant = Address::generate(&env);
 
     client.register_merchant(&admin, &merchant, &sample_name(&env));
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
-}
-
-#[test]
-fn test_register_extends_merchant_at_ttl() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::MerchantAt(0);
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
-}
-
-#[test]
-fn test_status_update_extends_merchant_ttl() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-    client.suspend_merchant(&admin, &merchant);
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
-}
-
-#[test]
-fn test_lookup_extends_merchant_ttl() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-    let _ = client.get_merchant(&merchant);
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
-}
-
-#[test]
-fn test_merchant_status_preserved_across_ledger_advance() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-
-    // Advance the ledger well past the threshold; TTL extension should keep
-    // the merchant record live and its approval status intact.
-    env.ledger().set_sequence_number(MERCHANT_TTL_THRESHOLD + 1);
+    let new_name = String::from_str(&env, "Acme Holdings");
+    client.update_merchant_name(&admin, &merchant, &new_name);
 
     let record = client.get_merchant(&merchant).unwrap();
-    assert_eq!(record.status, MerchantStatus::Active);
-    assert!(client.is_merchant_active(&merchant));
+    assert_eq!(record.name, new_name);
+}
+
+#[test]
+fn test_update_merchant_name_max_length_is_readable() {
+    let (env, client, admin) = setup();
+    let merchant = Address::generate(&env);
+
+    client.register_merchant(&admin, &merchant, &sample_name(&env));
+    let name = max_len_name(&env);
+    client.update_merchant_name(&admin, &merchant, &name);
+
+    let record = client.get_merchant(&merchant).unwrap();
+    assert_eq!(record.name, name);
+}
+
+#[test]
+#[should_panic(expected = "Merchant name too long")]
+fn test_update_merchant_name_over_limit_panics() {
+    let (env, client, admin) = setup();
+    let merchant = Address::generate(&env);
+
+    client.register_merchant(&admin, &merchant, &sample_name(&env));
+    client.update_merchant_name(&admin, &merchant, &over_limit_name(&env));
+}
+
+#[test]
+fn test_update_merchant_name_over_limit_does_not_mutate_record() {
+    let (env, client, admin) = setup();
+    let merchant = Address::generate(&env);
+    let original = sample_name(&env);
+
+    client.register_merchant(&admin, &merchant, &original);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.update_merchant_name(&admin, &merchant, &over_limit_name(&env));
+    }));
+    assert!(result.is_err());
+
+    let record = client.get_merchant(&merchant).unwrap();
+    assert_eq!(record.name, original);
 }

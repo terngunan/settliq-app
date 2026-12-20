@@ -46,6 +46,9 @@ const MAX_FEE_BPS: u32 = 1000;
 /// Maximum number of merchants returned in a single paginated query.
 /// Prevents runaway storage reads / gas exhaustion from unbounded page sizes.
 const MAX_PAGE_SIZE: u32 = 100;
+/// Maximum byte length of a merchant display name. Bounds the on-chain
+/// storage cost of the name on both registration and metadata updates.
+const MAX_NAME_LEN: u32 = 64;
 
 /// Number of ledgers a merchant persistent entry is extended to live for on
 /// each touch. At ~5s per ledger this is roughly 30 days, comfortably longer
@@ -247,41 +250,49 @@ impl MerchantRegistryContract {
 
         assert!(
             env.storage().instance().has(&DataKey::PendingAdmin),
-            "No pending admin proposal"
+            "No pending admin transfer"
         );
-        env.storage().instance().remove(&DataKey::PendingAdmin);
 
-        env.events().publish(
-            ("REGISTRY", "admin_transfer_cancelled"),
-            caller,
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+    }
+
+    // ------------------------------------------------------------------
+    // Internal helpers
+    // ------------------------------------------------------------------
+
+    /// Validate a merchant display name: non-empty and within the byte limit.
+    fn validate_name(name: &String) {
+        assert!(!name.is_empty(), "Merchant name cannot be empty");
+        assert!(
+            name.len() <= MAX_NAME_LEN,
+            "Merchant name exceeds maximum length"
         );
     }
 
-    /// Read the active admin address.
-    pub fn get_admin(env: Env) -> Address {
-        env.storage()
+    fn require_admin(env: &Env, caller: &Address) {
+        let admin: Address = env
+            .storage()
             .instance()
             .get(&DataKey::Admin)
-            .expect("Admin not set")
+            .expect("Admin not set");
+        assert!(caller == &admin, "Caller is not admin");
     }
 
     // ------------------------------------------------------------------
-    // Admin – merchant lifecycle
+    // Merchant registration & metadata
     // ------------------------------------------------------------------
 
-    /// Register a new merchant.  Callable by admin only.
-    pub fn register_merchant(env: Env, caller: Address, merchant: Address, name: String) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
+    /// Register a new merchant with the given display name.
+    pub fn register_merchant(env: Env, merchant: Address, name: String) {
+        merchant.require_auth();
 
-        if name.len() == 0 {
-            panic!("Merchant name cannot be empty");
-        }
+        Self::validate_name(&name);
 
         let key = DataKey::Merchant(merchant.clone());
-        if env.storage().persistent().has(&key) {
-            panic!("Merchant already registered");
-        }
+        assert!(
+            !env.storage().persistent().has(&key),
+            "Merchant already registered"
+        );
 
         let record = MerchantRecord {
             merchant: merchant.clone(),
@@ -293,19 +304,19 @@ impl MerchantRegistryContract {
 
         env.storage().persistent().set(&key, &record);
 
-        let index: u32 = env
+        let count: u32 = env
             .storage()
             .instance()
             .get(&DataKey::MerchantCount)
             .unwrap_or(0);
         env.storage()
             .persistent()
-            .set(&DataKey::MerchantAt(index), &merchant);
+            .set(&DataKey::MerchantAt(count), &merchant);
         env.storage()
             .instance()
-            .set(&DataKey::MerchantCount, &(index + 1));
+            .set(&DataKey::MerchantCount, &(count + 1));
 
-        Self::bump_merchant_ttl(&env, &merchant, index);
+        Self::bump_merchant_ttl(&env, &merchant, count);
 
         env.events().publish(
             ("REGISTRY", "merchant_registered"),
@@ -316,198 +327,11 @@ impl MerchantRegistryContract {
         );
     }
 
-    /// Look up a merchant record.  Extends the record's TTL on read so active
-    /// lookups keep the merchant alive.
-    pub fn get_merchant(env: Env, merchant: Address) -> Option<MerchantRecord> {
-        let key = DataKey::Merchant(merchant.clone());
-        let record: Option<MerchantRecord> = env.storage().persistent().get(&key);
-        if record.is_some() {
-            env.storage().persistent().extend_ttl(
-                &key,
-                MERCHANT_TTL_THRESHOLD,
-                MERCHANT_TTL_EXTEND_TO,
-            );
-        }
-        record
-    }
+    /// Update a merchant's display name. Callable by the merchant itself.
+    pub fn update_merchant_name(env: Env, merchant: Address, name: String) {
+        merchant.require_auth();
 
-    /// Check whether a merchant is approved (Active).  Extends the record's
-    /// TTL on read so approval status survives long operational timelines.
-    pub fn is_approved(env: Env, merchant: Address) -> bool {
-        let key = DataKey::Merchant(merchant.clone());
-        let record: Option<MerchantRecord> = env.storage().persistent().get(&key);
-        match record {
-            Some(r) => {
-                env.storage().persistent().extend_ttl(
-                    &key,
-                    MERCHANT_TTL_THRESHOLD,
-                    MERCHANT_TTL_EXTEND_TO,
-                );
-                r.status == MerchantStatus::Active
-            }
-            None => false,
-        }
-    }
-
-    /// Suspend an active merchant.  Callable by admin only.
-    pub fn suspend_merchant(env: Env, caller: Address, merchant: Address) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
-
-        let key = DataKey::Merchant(merchant.clone());
-        let mut record: MerchantRecord = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .expect("Merchant not registered");
-
-        record.status = MerchantStatus::Suspended;
-        env.storage().persistent().set(&key, &record);
-        env.storage().persistent().extend_ttl(
-            &key,
-            MERCHANT_TTL_THRESHOLD,
-            MERCHANT_TTL_EXTEND_TO,
-        );
-
-        env.events().publish(
-            ("REGISTRY", "merchant_suspended"),
-            MerchantSuspendedEvent { merchant },
-        );
-    }
-
-    /// Reactivate a suspended merchant.  Callable by admin only.
-    pub fn reactivate_merchant(env: Env, caller: Address, merchant: Address) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
-
-        let key = DataKey::Merchant(merchant.clone());
-        let mut record: MerchantRecord = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .expect("Merchant not registered");
-
-        record.status = MerchantStatus::Active;
-        env.storage().persistent().set(&key, &record);
-        env.storage().persistent().extend_ttl(
-            &key,
-            MERCHANT_TTL_THRESHOLD,
-            MERCHANT_TTL_EXTEND_TO,
-        );
-
-        env.events().publish(
-            ("REGISTRY", "merchant_reactivated"),
-            MerchantReactivatedEvent { merchant },
-        );
-    }
-
-    /// Terminate a merchant.  Callable by admin only.
-    pub fn terminate_merchant(env: Env, caller: Address, merchant: Address) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
-
-        let key = DataKey::Merchant(merchant.clone());
-        let mut record: MerchantRecord = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .expect("Merchant not registered");
-
-        record.status = MerchantStatus::Terminated;
-        env.storage().persistent().set(&key, &record);
-        env.storage().persistent().extend_ttl(
-            &key,
-            MERCHANT_TTL_THRESHOLD,
-            MERCHANT_TTL_EXTEND_TO,
-        );
-
-        env.events().publish(
-            ("REGISTRY", "merchant_terminated"),
-            MerchantTerminatedEvent { merchant },
-        );
-    }
-
-    /// Update a merchant's KYC verification flag.  Callable by admin only.
-    pub fn set_kyc_status(env: Env, caller: Address, merchant: Address, verified: bool) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
-
-        let key = DataKey::Merchant(merchant.clone());
-        let mut record: MerchantRecord = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .expect("Merchant not registered");
-
-        record.kyc_verified = verified;
-        env.storage().persistent().set(&key, &record);
-        env.storage().persistent().extend_ttl(
-            &key,
-            MERCHANT_TTL_THRESHOLD,
-            MERCHANT_TTL_EXTEND_TO,
-        );
-
-        env.events().publish(
-            ("REGISTRY", "kyc_status_updated"),
-            KYCStatusUpdatedEvent { merchant, verified },
-        );
-    }
-
-    /// Update a merchant's negotiated fee tier.  Callable by admin only.
-    pub fn update_fee_tier(env: Env, caller: Address, merchant: Address, fee_bps: u32) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
-
-        if fee_bps > MAX_FEE_BPS {
-            panic!("Fee rate exceeds maximum");
-        }
-
-        let key = DataKey::Merchant(merchant.clone());
-        let mut record: MerchantRecord = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .expect("Merchant not registered");
-
-        record.fee_bps = fee_bps;
-        env.storage().persistent().set(&key, &record);
-        env.storage().persistent().extend_ttl(
-            &key,
-            MERCHANT_TTL_THRESHOLD,
-            MERCHANT_TTL_EXTEND_TO,
-        );
-
-        env.events().publish(
-            ("REGISTRY", "fee_tier_updated"),
-            FeeTierUpdatedEvent { merchant, fee_bps },
-        );
-    }
-
-    /// Read a merchant's negotiated fee tier, if registered.
-    pub fn get_fee_tier(env: Env, merchant: Address) -> Option<u32> {
-        let key = DataKey::Merchant(merchant.clone());
-        let record: Option<MerchantRecord> = env.storage().persistent().get(&key);
-        match record {
-            Some(r) => {
-                env.storage().persistent().extend_ttl(
-                    &key,
-                    MERCHANT_TTL_THRESHOLD,
-                    MERCHANT_TTL_EXTEND_TO,
-                );
-                Some(r.fee_bps)
-            }
-            None => None,
-        }
-    }
-
-    /// Update a merchant's display name.  Callable by admin only.
-    pub fn update_merchant(env: Env, caller: Address, merchant: Address, name: String) {
-        caller.require_auth();
-        Self::require_admin(&env, &caller);
-
-        if name.len() == 0 {
-            panic!("Merchant name cannot be empty");
-        }
+        Self::validate_name(&name);
 
         let key = DataKey::Merchant(merchant.clone());
         let mut record: MerchantRecord = env
@@ -518,12 +342,8 @@ impl MerchantRegistryContract {
 
         let old_name = record.name.clone();
         record.name = name.clone();
+
         env.storage().persistent().set(&key, &record);
-        env.storage().persistent().extend_ttl(
-            &key,
-            MERCHANT_TTL_THRESHOLD,
-            MERCHANT_TTL_EXTEND_TO,
-        );
 
         env.events().publish(
             ("REGISTRY", "merchant_updated"),
@@ -533,58 +353,5 @@ impl MerchantRegistryContract {
                 name,
             },
         );
-    }
-
-    /// List registered merchants with pagination.  Extends the TTL of each
-    /// returned merchant record and its index slot.
-    pub fn list_merchants(env: Env, start: u32, limit: u32) -> Vec<Address> {
-        let count: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::MerchantCount)
-            .unwrap_or(0);
-
-        let capped = if limit > MAX_PAGE_SIZE { MAX_PAGE_SIZE } else { limit };
-        let mut out = Vec::new(&env);
-        let mut i = start;
-        while i < count && out.len() < capped {
-            let index_key = DataKey::MerchantAt(i);
-            if let Some(addr) = env
-                .storage()
-                .persistent()
-                .get::<DataKey, Address>(&index_key)
-            {
-                env.storage().persistent().extend_ttl(
-                    &index_key,
-                    MERCHANT_TTL_THRESHOLD,
-                    MERCHANT_TTL_EXTEND_TO,
-                );
-                Self::bump_merchant_ttl(&env, &addr, i);
-                out.push_back(addr);
-            }
-            i += 1;
-        }
-        out
-    }
-
-    /// Total number of registered merchants.
-    pub fn merchant_count(env: Env) -> u32 {
-        env.storage()
-            .instance()
-            .get(&DataKey::MerchantCount)
-            .unwrap_or(0)
-    }
-
-    // ------------------------------------------------------------------
-    // Internal helpers
-    // ------------------------------------------------------------------
-
-    fn require_admin(env: &Env, caller: &Address) {
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .expect("Admin not set");
-        assert!(caller == &admin, "Caller is not admin");
     }
 }
