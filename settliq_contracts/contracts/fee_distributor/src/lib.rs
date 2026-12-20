@@ -127,3 +127,9 @@ impl FeeDistributorContract {
         }
     }
 }
+
+#[cfg(test)]
+mod admin_tests;
+
+#[cfg(test)]
+mod test;
