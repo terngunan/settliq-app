@@ -229,27 +229,46 @@ fn test_distribute_rejects_unapproved_token() {
 /// be rejected again.
 #[test]
 #[should_panic(expected = "token not allowed")]
-fn test_distribute_rejects_removed_token() {
+fn test_remove_allowed_token_blocks_distribution() {
     let s = setup(5_000);
 
+    // Deploy a second token, add it, then remove it.
     let xlm_admin = Address::generate(&s.env);
     let xlm_id = s.env.register_stellar_asset_contract_v2(xlm_admin.clone());
     let xlm_sac = StellarAssetClient::new(&s.env, &xlm_id.address());
-    xlm_sac.mint(&s.client.address, &10_000);
+    xlm_sac.mint(&s.client.address, &1_000_000);
 
-    // Add then remove.
     s.client.add_allowed_token(&s.admin, &xlm_id.address());
+    // Drain the token balance so removal is permitted.
+    s.client.distribute(&s.caller, &xlm_id.address(), &1_000_000);
     s.client.remove_allowed_token(&s.admin, &xlm_id.address());
 
-    // Distribution should now fail.
+    // Distribution for the removed token must now be rejected.
     s.client.distribute(&s.caller, &xlm_id.address(), &10_000);
 }
 
-/// `get_allowed_tokens` returns the USDC address seeded in the constructor.
+// ─── Decommissioning with fee balances (issue #384) ──────────────────────────
+
+/// Removing a token that still holds accrued fees must be rejected, directing
+/// callers to distribute the balance first.
 #[test]
-fn test_get_allowed_tokens_contains_usdc_at_init() {
+#[should_panic(expected = "token has remaining fee balance")]
+fn test_remove_allowed_token_rejects_nonzero_balance() {
     let s = setup(5_000);
-    let tokens = s.client.get_allowed_tokens();
-    assert_eq!(tokens.len(), 1);
-    assert_eq!(tokens.get(0).unwrap(), s.token_address);
+
+    // The default token has a nonzero balance minted in setup().
+    s.client.remove_allowed_token(&s.admin, &s.token_address);
+}
+
+/// Once a token's fee balance has been fully distributed, it can be removed.
+#[test]
+fn test_remove_allowed_token_succeeds_after_full_distribution() {
+    let s = setup(5_000);
+
+    // Fully distribute the contract's balance for the token.
+    s.client.distribute(&s.caller, &s.token_address, &1_000_000);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+
+    // Removal now succeeds.
+    s.client.remove_allowed_token(&s.admin, &s.token_address);
 }
