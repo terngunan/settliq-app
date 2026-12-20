@@ -244,31 +244,8 @@ groups:
               to: 0
             datasourceUid: prometheus
             model:
-              refId: "A"
-              expr: 'count_over_time({job="backend-logs"} |= "processing rate dropped to zero" [2m]) > 0'
-        noDataState: OK
-        execErrState: OK
-        for: 2m
-        annotations:
-          summary: "Settliq database is down"
-          description: "The Settliq Postgres database has been unreachable for more than 5 minutes."
-          runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
-        labels:
-          severity: critical
-          service: database
-
-      - uid: uptime-redis-down
-        title: Redis Down
-        condition: C
-        data:
-          - refId: A
-            relativeTimeRange:
-              from: 300
-              to: 0
-            datasourceUid: prometheus
-            model:
               editorMode: code
-              expr: up{job="settliq-redis"}
+              expr: up{job="settliq-postgres"}
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -323,11 +300,29 @@ groups:
               type: threshold
         noDataState: Alerting
         execErrState: Alerting
-        for: 5m
+        for: 2m
         annotations:
-          summary: "Settliq Redis is down"
-          description: "The Settliq Redis instance has been unreachable for more than 5 minutes."
+          summary: "Settliq database is down"
+          description: "The Settliq Postgres database probe has been failing for more than 2 minutes."
           runbook_url: "https://github.com/terngunan/settliq-app/blob/main/monitoring/README.md"
         labels:
           severity: critical
-          service: redis
+          service: database
+
+      - uid: uptime-redis-down
+        title: Redis Down
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: up{job="settliq-redis"}
+              instant: true
+              intervalMs: 1000
+          
+
+/* … truncated 1820 chars — edit only what you need near the top … */
