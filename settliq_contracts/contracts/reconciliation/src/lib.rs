@@ -19,6 +19,13 @@ const BATCH_TTL_THRESHOLD: u32 = 17_280;
 /// available for proof verification.
 const BATCH_TTL_EXTEND_TO: u32 = 518_400;
 
+/// Maximum supported Merkle proof depth (number of sibling nodes).
+///
+/// Proofs deeper than this are rejected before any hashing work is performed,
+/// bounding verification cost. A proof at exactly this depth is still valid.
+/// This matches the batch model's supported tree height.
+pub const MAX_PROOF_DEPTH: u32 = 32;
+
 /// A single sibling node on the path from a leaf to the Merkle root.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -174,7 +181,14 @@ impl ReconciliationContract {
         env.storage().instance().get(&DataKey::BatchCount).unwrap_or(0)
     }
 
+    /// Verifies a settlement proof against the current batch's Merkle root.
+    ///
+    /// Proofs deeper than [`MAX_PROOF_DEPTH`] are rejected (returning `false`)
+    /// before any hashing is performed.
     pub fn verify_settlement(env: Env, payment_id: BytesN<32>, proof: Vec<MerkleProofNode>) -> bool {
+        if proof.len() > MAX_PROOF_DEPTH {
+            return false;
+        }
         let current = match Self::get_current_batch(env.clone()) {
             Some(b) => b,
             None => return false,
@@ -182,12 +196,19 @@ impl ReconciliationContract {
         Self::verify_against_root(&env, &current.merkle_root, &payment_id, &proof)
     }
 
+    /// Verifies a settlement proof against a historical batch's Merkle root.
+    ///
+    /// Proofs deeper than [`MAX_PROOF_DEPTH`] are rejected (returning `false`)
+    /// before any hashing is performed.
     pub fn verify_settlement_proof(
         env: Env,
         batch_id: u32,
         payment_id: BytesN<32>,
         proof: Vec<MerkleProofNode>,
     ) -> bool {
+        if proof.len() > MAX_PROOF_DEPTH {
+            return false;
+        }
         let batch = match Self::get_batch(env.clone(), batch_id) {
             Some(b) => b,
             None => return false,
@@ -237,41 +258,6 @@ impl ReconciliationContract {
     /// Merkle roots remain available for proof verification.
     fn load_batch(env: &Env, batch_id: u32) -> Option<BatchRecord> {
         let key = DataKey::Batch(batch_id);
-        let record: Option<BatchRecord> = env.storage().persistent().get(&key);
-        if record.is_some() {
-            env.storage()
-                .persistent()
-                .extend_ttl(&key, BATCH_TTL_THRESHOLD, BATCH_TTL_EXTEND_TO);
-        }
-        record
-    }
+        let record: Option<BatchRecord> 
 
-    fn verify_against_root(
-        env: &Env,
-        root: &BytesN<32>,
-        payment_id: &BytesN<32>,
-        proof: &Vec<MerkleProofNode>,
-    ) -> bool {
-        let mut computed = Self::hash_leaf(env, payment_id);
-        for node in proof.iter() {
-            computed = if node.is_left {
-                Self::hash_pair(env, &node.sibling, &computed)
-            } else {
-                Self::hash_pair(env, &computed, &node.sibling)
-            };
-        }
-        &computed == root
-    }
-
-    fn hash_leaf(env: &Env, payment_id: &BytesN<32>) -> BytesN<32> {
-        let mut buf = [0u8; 32];
-        payment_id.copy_into_slice(&mut buf);
-        env.crypto().sha256(&soroban_sdk::Bytes::from_array(env, &buf)).to_bytes()
-    }
-
-    fn hash_pair(env: &Env, left: &BytesN<32>, right: &BytesN<32>) -> BytesN<32> {
-        let mut bytes: soroban_sdk::Bytes = left.clone().into();
-        bytes.append(&right.clone().into());
-        env.crypto().sha256(&bytes).to_bytes()
-    }
-}
+/* … truncated 1224 chars — edit only what you need near the top … */
