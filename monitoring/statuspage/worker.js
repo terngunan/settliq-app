@@ -23,15 +23,22 @@
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const method = request.method.toUpperCase();
 
     // ── Proxy: /api/status → upstream /api/v1/health/admin ───────────────────
     if (url.pathname === '/api/status') {
-      return proxyHealthAdmin(env);
+      if (method !== 'GET' && method !== 'HEAD') {
+        return methodNotAllowed('GET, HEAD');
+      }
+      return proxyHealthAdmin(env, method === 'HEAD');
     }
 
     // ── Status page HTML ──────────────────────────────────────────────────────
     if (url.pathname === '/' || url.pathname === '/index.html') {
-      return serveStatusPage(env);
+      if (method !== 'GET' && method !== 'HEAD') {
+        return methodNotAllowed('GET, HEAD');
+      }
+      return serveStatusPage(env, method === 'HEAD');
     }
 
     // ── Favicon (prevent 404 noise) ───────────────────────────────────────────
@@ -44,7 +51,7 @@ export default {
 };
 
 // ─── Proxy /api/v1/health/admin ───────────────────────────────────────────────
-async function proxyHealthAdmin(env) {
+async function proxyHealthAdmin(env, headOnly = false) {
   const apiOrigin = env.API_ORIGIN ?? 'https://api.settliq.xyz';
 
   let upstreamRes;
@@ -71,6 +78,8 @@ async function proxyHealthAdmin(env) {
         error: 'API unreachable',
       },
       503,
+      {},
+      headOnly,
     );
   }
 
@@ -105,6 +114,7 @@ async function proxyHealthAdmin(env) {
       {
         'Cache-Control': 'public, max-age=30, s-maxage=30',
       },
+      headOnly,
     );
   }
 
@@ -118,7 +128,7 @@ async function proxyHealthAdmin(env) {
     // Cache for 30 seconds at the edge — status page polls every 60s so this
     // halves upstream load while keeping data fresh enough.
     'Cache-Control': 'public, max-age=30, s-maxage=30',
-  });
+  }, headOnly);
 }
 
 // ─── Health envelope validation ───────────────────────────────────────────────
@@ -168,7 +178,7 @@ function normalizeHealthEnvelope(body) {
 }
 
 // ─── Serve status page HTML ───────────────────────────────────────────────────
-async function serveStatusPage(env) {
+async function serveStatusPage(env, headOnly = false) {
   // STATUS_HTML is bound as a text blob in wrangler.toml and is available on
   // the env object in ES module workers (not on the global scope).
   // Fallback: serve a minimal stub when the binding is absent (local dev).
@@ -196,7 +206,7 @@ async function serveStatusPage(env) {
     "frame-ancestors 'none'",
   ].join('; ');
 
-  return new Response(injected, {
+  return new Response(headOnly ? null : injected, {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'public, max-age=60',
@@ -209,8 +219,18 @@ async function serveStatusPage(env) {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-function jsonResponse(body, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(body), {
+function methodNotAllowed(allow) {
+  return new Response('Method Not Allowed', {
+    status: 405,
+    headers: {
+      'Allow': allow,
+      'Content-Type': 'text/plain; charset=utf-8',
+    },
+  });
+}
+
+function jsonResponse(body, status = 200, extraHeaders = {}, headOnly = false) {
+  return new Response(headOnly ? null : JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json',
