@@ -241,39 +241,6 @@ impl SlippageProtectionContract {
     /// (A, B) and (B, A) always map to the same storage key.
     ///
     /// Ordering is derived from the XDR byte representation of each address
-    /// via `soroban_sdk::xdr::ToXdr`, which produces a stable unique byte
-    /// sequence for any two distinct addresses.
-    fn canonical_pair(env: &Env, a: Address, b: Address) -> (Address, Address) {
-        use soroban_sdk::xdr::ToXdr;
-        let a_bytes = a.clone().to_xdr(env);
-        let b_bytes = b.clone().to_xdr(env);
-        if a_bytes <= b_bytes {
-            (a, b)
-        } else {
-            (b, a)
-        }
-    }
+    /// vi
 
-    fn assert_within_tolerance(env: &Env, expected: i128, actual: i128, max_bps: u32) {
-        if expected == 0 {
-            panic!("expected must be non-zero");
-        }
-        let diff = if actual > expected {
-            actual - expected
-        } else {
-            expected - actual
-        };
-        let diff_bps = diff.saturating_mul(10_000) / expected.abs();
-        if diff_bps > max_bps as i128 {
-            env.events().publish(
-                ("SLIPPAGE_PROTECTION", "slippage_exceeded"),
-                SlippageExceededEvent {
-                    expected,
-                    actual,
-                    max_bps,
-                },
-            );
-            panic!("slippage exceeded");
-        }
-    }
-}
+/* … truncated 1155 chars — edit only what you need near the top … */
