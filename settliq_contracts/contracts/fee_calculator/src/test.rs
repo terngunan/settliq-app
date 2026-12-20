@@ -26,7 +26,8 @@ fn setup(env: &Env) -> (Address, Address, FeeCalculatorContractClient<'_>) {
     env.mock_all_auths();
     let admin = Address::generate(env);
     let settlement = Address::generate(env);
-    let contract_id = env.register(FeeCalculatorContract, (&admin, &default_tiers(env)));
+    let tiers = default_tiers(env);
+    let contract_id = env.register(FeeCalculatorContract, (admin.clone(), tiers));
     let client = FeeCalculatorContractClient::new(env, &contract_id);
     client.set_settlement_caller(&admin, &settlement);
     (admin, settlement, client)
