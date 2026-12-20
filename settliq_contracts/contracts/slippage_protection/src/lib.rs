@@ -2,9 +2,10 @@
 
 mod test;
 
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, Vec};
 
 const DEFAULT_MAX_SLIPPAGE_BPS: u32 = 100; // 1%
+const MAX_PAIR_POLICIES: u32 = 100;
 
 #[contracttype]
 #[derive(Clone)]
@@ -12,6 +13,7 @@ pub enum DataKey {
     Admin,
     MaxSlippageBps,
     PairMaxSlippageBps(Address, Address),
+    PairPolicyRoster,
 }
 
 #[contracttype]
@@ -102,6 +104,10 @@ impl SlippageProtectionContract {
     /// identical to setting it for (B, A), and lookups always resolve to the
     /// same entry regardless of argument order.
     ///
+    /// The number of distinct pair overrides is bounded by `MAX_PAIR_POLICIES`.
+    /// Updating an existing pair at capacity is allowed; adding a new pair
+    /// beyond the limit panics.
+    ///
     /// Emits a `PairMaxSlippageUpdatedEvent` on topic
     /// `("SLIPPAGE", "pair_max_slippage_updated")` containing the asset pair
     /// and the previous and new bps values, enabling off-chain indexers and
@@ -123,18 +129,30 @@ impl SlippageProtectionContract {
             "asset_a and asset_b must be distinct"
         );
         let (k1, k2) = Self::canonical_pair(&env, asset_a.clone(), asset_b.clone());
+        let key = DataKey::PairMaxSlippageBps(k1.clone(), k2.clone());
 
         // Read the previous value (falls back to global default when no
         // override has been stored yet) so the event carries an accurate diff.
-        let previous_bps: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::PairMaxSlippageBps(k1.clone(), k2.clone()))
-            .unwrap_or_else(|| Self::global_max_slippage(&env));
+        let existing: Option<u32> = env.storage().instance().get(&key);
+        let previous_bps: u32 = existing.unwrap_or_else(|| Self::global_max_slippage(&env));
 
-        env.storage()
-            .instance()
-            .set(&DataKey::PairMaxSlippageBps(k1, k2), &bps);
+        if existing.is_none() {
+            let mut roster: Vec<(Address, Address)> = env
+                .storage()
+                .instance()
+                .get(&DataKey::PairPolicyRoster)
+                .unwrap_or_else(|| Vec::new(&env));
+            assert!(
+                roster.len() < MAX_PAIR_POLICIES,
+                "pair policy roster limit reached"
+            );
+            roster.push_back((k1.clone(), k2.clone()));
+            env.storage()
+                .instance()
+                .set(&DataKey::PairPolicyRoster, &roster);
+        }
+
+        env.storage().instance().set(&key, &bps);
 
         env.events().publish(
             ("SLIPPAGE", "pair_max_slippage_updated"),
@@ -160,7 +178,7 @@ impl SlippageProtectionContract {
         Self::require_admin(&env, &caller);
         let (k1, k2) = Self::canonical_pair(&env, asset_a.clone(), asset_b.clone());
 
-        let key = DataKey::PairMaxSlippageBps(k1, k2);
+        let key = DataKey::PairMaxSlippageBps(k1.clone(), k2.clone());
         let removed_bps: Option<u32> = env.storage().instance().get(&key);
 
         let removed_bps = match removed_bps {
@@ -169,6 +187,22 @@ impl SlippageProtectionContract {
         };
 
         env.storage().instance().remove(&key);
+
+        // Drop the pair from the roster so capacity is reclaimed.
+        let roster: Vec<(Address, Address)> = env
+            .storage()
+            .instance()
+            .get(&DataKey::PairPolicyRoster)
+            .unwrap_or_else(|| Vec::new(&env));
+        let mut updated: Vec<(Address, Address)> = Vec::new(&env);
+        for entry in roster.iter() {
+            if entry.0 != k1 || entry.1 != k2 {
+                updated.push_back(entry);
+            }
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::PairPolicyRoster, &updated);
 
         env.events().publish(
             ("SLIPPAGE", "pair_max_slippage_removed"),
@@ -241,39 +275,6 @@ impl SlippageProtectionContract {
     /// (A, B) and (B, A) always map to the same storage key.
     ///
     /// Ordering is derived from the XDR byte representation of each address
-    /// via `soroban_sdk::xdr::ToXdr`, which produces a stable unique byte
-    /// sequence for any two distinct addresses.
-    fn canonical_pair(env: &Env, a: Address, b: Address) -> (Address, Address) {
-        use soroban_sdk::xdr::ToXdr;
-        let a_bytes = a.clone().to_xdr(env);
-        let b_bytes = b.clone().to_xdr(env);
-        if a_bytes <= b_bytes {
-            (a, b)
-        } else {
-            (b, a)
-        }
-    }
+    /// vi
 
-    fn assert_within_tolerance(env: &Env, expected: i128, actual: i128, max_bps: u32) {
-        if expected == 0 {
-            panic!("expected must be non-zero");
-        }
-        let diff = if actual > expected {
-            actual - expected
-        } else {
-            expected - actual
-        };
-        let diff_bps = diff.saturating_mul(10_000) / expected.abs();
-        if diff_bps > max_bps as i128 {
-            env.events().publish(
-                ("SLIPPAGE_PROTECTION", "slippage_exceeded"),
-                SlippageExceededEvent {
-                    expected,
-                    actual,
-                    max_bps,
-                },
-            );
-            panic!("slippage exceeded");
-        }
-    }
-}
+/* … truncated 1155 chars — edit only what you need near the top … */
