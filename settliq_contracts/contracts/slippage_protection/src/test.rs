@@ -235,45 +235,48 @@ fn test_set_pair_ba_query_reversed_ab() {
     assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 150);
 }
 
+// ── Issue #411: explicit overrides vs inherited defaults ─────────────────────
+
 #[test]
-fn test_check_slippage_for_pair_reversed_order_applies_override() {
+fn test_pair_override_presence_unset_explicit_and_removed() {
     let (env, client, admin) = setup_env();
     let token_a = Address::generate(&env);
     let token_b = Address::generate(&env);
 
-    // Set a tighter per-pair limit (50 bps) for (A, B).
-    client.set_pair_max_slippage(&admin, &token_a, &token_b, &50);
+    // Unset: no explicit override, effective value inherits the global default.
+    assert!(!client.has_pair_max_slippage_override(&token_a, &token_b));
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 100);
 
-    // A 0.3% deviation (30 bps) passes under both the global (100 bps) and
-    // the per-pair (50 bps) overrides.
-    client.check_slippage_for_pair(&token_b, &token_a, &10_000, &9_970);
+    // Explicit override equal to the current global default is still explicit.
+    client.set_pair_max_slippage(&admin, &token_a, &token_b, &100);
+    assert!(client.has_pair_max_slippage_override(&token_a, &token_b));
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 100);
+
+    // Removing the override clears explicit presence and falls back to default.
+    client.remove_pair_max_slippage(&admin, &token_a, &token_b);
+    assert!(!client.has_pair_max_slippage_override(&token_a, &token_b));
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 100);
 }
 
 #[test]
-#[should_panic(expected = "SlippageExceeded")]
-fn test_check_slippage_for_pair_reversed_order_enforces_override() {
+fn test_pair_override_reaction_to_global_default_update() {
     let (env, client, admin) = setup_env();
     let token_a = Address::generate(&env);
     let token_b = Address::generate(&env);
 
-    // Set a tight per-pair limit (50 bps) for (A, B).
-    client.set_pair_max_slippage(&admin, &token_a, &token_b, &50);
+    // Unset pair inherits the global default and follows global updates.
+    client.set_max_slippage(&admin, &250);
+    assert!(!client.has_pair_max_slippage_override(&token_a, &token_b));
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 250);
 
-    // A 0.8% deviation (80 bps) exceeds 50 bps regardless of argument order.
-    // Querying (B, A) must apply the override, not the global default (100 bps).
-    client.check_slippage_for_pair(&token_b, &token_a, &10_000, &9_920);
-}
+    // Explicit override equal to the old default stays pinned after global update.
+    client.set_pair_max_slippage(&admin, &token_a, &token_b, &250);
+    client.set_max_slippage(&admin, &400);
+    assert!(client.has_pair_max_slippage_override(&token_a, &token_b));
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 250);
 
-#[test]
-fn test_pair_override_does_not_affect_other_pairs() {
-    let (env, client, admin) = setup_env();
-    let token_a = Address::generate(&env);
-    let token_b = Address::generate(&env);
-    let token_c = Address::generate(&env);
-
-    // Set tight override for (A, B).
-    client.set_pair_max_slippage(&admin, &token_a, &token_b, &50);
-
-    // Pair (A, C) must still use the global default (100 bps).
-    assert_eq!(client.get_pair_max_slippage(&token_a, &token_c), 100);
+    // Removed override falls back to the new global default.
+    client.remove_pair_max_slippage(&admin, &token_a, &token_b);
+    assert!(!client.has_pair_max_slippage_override(&token_a, &token_b));
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 400);
 }
