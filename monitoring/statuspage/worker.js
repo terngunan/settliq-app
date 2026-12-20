@@ -80,14 +80,91 @@ async function proxyHealthAdmin(env) {
   try {
     body = await upstreamRes.json();
   } catch {
-    body = { status: 'down', timestamp: new Date().toISOString(), error: 'Invalid response' };
+    body = null;
   }
 
-  return jsonResponse(body, upstreamRes.status, {
+  // Validate the health envelope. Malformed JSON (e.g. a 200 HTML error page)
+  // or valid JSON with an unrelated shape must not be forwarded as a healthy
+  // 200 — normalize to a documented 502 Bad Gateway with a bounded payload.
+  const normalized = normalizeHealthEnvelope(body);
+  if (!normalized) {
+    return jsonResponse(
+      {
+        status: 'down',
+        timestamp: new Date().toISOString(),
+        components: {
+          database: { status: 'down', latency: 0 },
+          stellar:  { status: 'down', latency: 0 },
+          soroban:  { status: 'down', latency: 0 },
+          disk:     { status: 'down', latency: 0 },
+          memory:   { status: 'down', latency: 0 },
+        },
+        error: 'Invalid upstream response',
+      },
+      502,
+      {
+        'Cache-Control': 'public, max-age=30, s-maxage=30',
+      },
+    );
+  }
+
+  // Preserve the upstream status for valid envelopes (e.g. 503 when critical
+  // components are down), but only forward a bounded, known status code.
+  const status = upstreamRes.status >= 200 && upstreamRes.status <= 599
+    ? upstreamRes.status
+    : 502;
+
+  return jsonResponse(normalized, status, {
     // Cache for 30 seconds at the edge — status page polls every 60s so this
     // halves upstream load while keeping data fresh enough.
     'Cache-Control': 'public, max-age=30, s-maxage=30',
   });
+}
+
+// ─── Health envelope validation ───────────────────────────────────────────────
+const COMPONENT_KEYS = ['database', 'stellar', 'soroban', 'disk', 'memory'];
+const COMPONENT_STATUSES = new Set(['up', 'down', 'degraded']);
+const OVERALL_STATUSES = new Set(['up', 'down', 'degraded']);
+
+/**
+ * Validate and normalize an upstream health payload into a bounded public
+ * envelope. Returns null when the payload is not a recognizable health report.
+ */
+function normalizeHealthEnvelope(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+
+  const status = typeof body.status === 'string' ? body.status : null;
+  if (!status || !OVERALL_STATUSES.has(status)) return null;
+
+  const components = {};
+  const rawComponents = body.components;
+  if (rawComponents && typeof rawComponents === 'object' && !Array.isArray(rawComponents)) {
+    for (const key of COMPONENT_KEYS) {
+      const comp = rawComponents[key];
+      if (!comp || typeof comp !== 'object' || Array.isArray(comp)) continue;
+      const compStatus = typeof comp.status === 'string' && COMPONENT_STATUSES.has(comp.status)
+        ? comp.status
+        : 'down';
+      const latency = typeof comp.latency === 'number' && Number.isFinite(comp.latency)
+        ? Math.max(0, Math.round(comp.latency))
+        : 0;
+      components[key] = { status: compStatus, latency };
+    }
+  }
+
+  // Require at least one recognized component so unrelated JSON shapes are
+  // rejected rather than forwarded as a healthy report.
+  if (Object.keys(components).length === 0) return null;
+
+  const timestamp = typeof body.timestamp === 'string' && body.timestamp.length <= 64
+    ? body.timestamp
+    : new Date().toISOString();
+
+  const normalized = { status, timestamp, components };
+  if (typeof body.error === 'string' && body.error.length > 0) {
+    normalized.error = body.error.slice(0, 200);
+  }
+  return normalized;
 }
 
 // ─── Serve status page HTML ───────────────────────────────────────────────────

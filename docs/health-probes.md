@@ -25,6 +25,22 @@ them for different decisions.
   timeout of `STELLAR_HEALTH_TIMEOUT_MS` (default `5000`) and can take
   several seconds.
 
+## Status worker upstream validation
+
+The status page worker (`monitoring/statuspage/worker.js`) proxies the upstream
+health report. It validates the upstream response before forwarding it:
+
+- The upstream body must be JSON with a recognized health envelope
+  (`status` of `ok`, `ready`, `not_ready`, `degraded`, or `down`, plus the
+  expected component fields).
+- A malformed upstream response — including a `200` with HTML or non-JSON
+  content, or valid JSON with an unrelated shape — is normalized to
+  `502 Bad Gateway` with a bounded public payload
+  (`{"status":"down","error":"invalid_upstream_response"}`). Raw upstream
+  content is never forwarded to clients.
+- A valid upstream `503` health report is preserved as `503` with its
+  normalized, bounded payload.
+
 ## Deployment guidance
 
 - Liveness probe: `GET /api/v1/health`, with a generous failure threshold.
