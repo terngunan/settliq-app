@@ -59,6 +59,9 @@ const MAX_FEE_BPS: u32 = 1000;
 /// Maximum number of merchants returned in a single paginated query.
 /// Prevents runaway storage reads / gas exhaustion from unbounded page sizes.
 const MAX_PAGE_SIZE: u32 = 100;
+/// Maximum byte length of a merchant display name. Bounds the on-chain
+/// storage cost of the name on both registration and metadata updates.
+const MAX_NAME_LEN: u32 = 64;
 
 /// Number of ledgers a merchant persistent entry is extended to live for on
 /// each touch. At ~5s per ledger this is roughly 30 days, comfortably longer
@@ -295,12 +298,36 @@ impl MerchantRegistryContract {
     }
 
     // ------------------------------------------------------------------
+    // Internal helpers
+    // ------------------------------------------------------------------
+
+    /// Validate a merchant display name: non-empty and within the byte limit.
+    fn validate_name(name: &String) {
+        assert!(!name.is_empty(), "Merchant name cannot be empty");
+        assert!(
+            name.len() <= MAX_NAME_LEN,
+            "Merchant name exceeds maximum length"
+        );
+    }
+
+    fn require_admin(env: &Env, caller: &Address) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .expect("Admin not set");
+        assert!(caller == &admin, "Caller is not admin");
+    }
+
+    // ------------------------------------------------------------------
     // Merchant registration & lifecycle
     // ------------------------------------------------------------------
 
     /// Register a new merchant. Callable by the merchant itself.
     pub fn register_merchant(env: Env, merchant: Address, name: String) {
         merchant.require_auth();
+
+        Self::validate_name(&name);
 
         let key = DataKey::Merchant(merchant.clone());
         assert!(
@@ -453,6 +480,7 @@ impl MerchantRegistryContract {
     pub fn update_merchant_name(env: Env, caller: Address, merchant: Address, name: String) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
+        Self::validate_name(&name);
 
         let key = DataKey::Merchant(merchant.clone());
         let mut record: MerchantRecord = env
@@ -462,6 +490,7 @@ impl MerchantRegistryContract {
             .expect("Merchant not found");
         let old_name = record.name.clone();
         record.name = name.clone();
+
         env.storage().persistent().set(&key, &record);
 
         env.events().publish(
@@ -473,7 +502,6 @@ impl MerchantRegistryContract {
             },
         );
     }
-
     // ------------------------------------------------------------------
     // Queries
     // ------------------------------------------------------------------
