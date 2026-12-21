@@ -26,7 +26,7 @@ fn setup(env: &Env) -> (Address, Address, FeeCalculatorContractClient<'_>) {
     env.mock_all_auths();
     let admin = Address::generate(env);
     let settlement = Address::generate(env);
-    let contract_id = env.register(FeeCalculatorContract, (&admin, &default_tiers(env)));
+    let contract_id = env.register(FeeCalculatorContract, (&admin, default_tiers(env)));
     let client = FeeCalculatorContractClient::new(env, &contract_id);
     client.set_settlement_caller(&admin, &settlement);
     (admin, settlement, client)
@@ -173,4 +173,55 @@ fn test_set_fee_tiers_rejects_unsorted() {
     ];
     let result = client.try_set_fee_tiers(&admin, &bad);
     assert!(result.is_err());
+}
+
+fn tier_schedule(env: &Env, count: u32) -> Vec<FeeTier> {
+    let mut tiers = Vec::new(env);
+    let mut i = 0u32;
+    while i < count {
+        tiers.push_back(FeeTier {
+            threshold_usdc: i as i128 * 1_000,
+            fee_bps: 100 - (i % 10),
+        });
+        i += 1;
+    }
+    tiers
+}
+
+#[test]
+fn test_set_fee_tiers_accepts_maximum_schedule() {
+    let env = Env::default();
+    let (admin, _settlement, client) = setup(&env);
+    let max_tiers = client.get_max_fee_tiers();
+    let maximum = tier_schedule(&env, max_tiers);
+
+    client.set_fee_tiers(&admin, &maximum);
+
+    assert_eq!(client.get_fee_tiers(), maximum);
+}
+
+#[test]
+fn test_set_fee_tiers_rejects_larger_schedule_without_replacing_current() {
+    let env = Env::default();
+    let (admin, _settlement, client) = setup(&env);
+    let max_tiers = client.get_max_fee_tiers();
+    let maximum = tier_schedule(&env, max_tiers);
+    client.set_fee_tiers(&admin, &maximum);
+
+    let oversized = tier_schedule(&env, max_tiers + 1);
+    let result = client.try_set_fee_tiers(&admin, &oversized);
+    assert!(result.is_err());
+
+    assert_eq!(client.get_fee_tiers(), maximum);
+}
+
+#[test]
+#[should_panic(expected = "too many fee tiers")]
+fn test_constructor_rejects_larger_schedule() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let oversized = tier_schedule(&env, MAX_FEE_TIERS + 1);
+
+    env.register(FeeCalculatorContract, (&admin, oversized));
 }
