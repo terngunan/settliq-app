@@ -245,7 +245,57 @@ fn test_merchants_listing_excludes_terminated_merchants() {
     client.terminate_merchant(&admin, &merchant_b);
 
     let page = client.list_merchants(&0, &10);
-    assert_eq!(page.merchants.len(), 3);
+    assert_eq!(page.merchants.len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// governance handover proposals (#389)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_accept_admin_within_expiry_window() {
+    let (env, client, admin) = setup();
+    let pending = Address::generate(&env);
+
+    client.propose_admin(&admin, &pending);
+    client.accept_admin(&pending);
+
+    assert_eq!(client.get_admin(), pending);
+}
+
+#[test]
+#[should_panic(expected = "Admin proposal expired")]
+fn test_accept_admin_after_expiry_fails() {
+    let (env, client, admin) = setup();
+    let pending = Address::generate(&env);
+
+    client.propose_admin(&admin, &pending);
+
+    // Advance ledger timestamp beyond the configured proposal window.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_PROPOSAL_TTL + 1;
+    });
+
+    client.accept_admin(&pending);
+}
+
+#[test]
+fn test_expired_proposal_leaves_admin_unchanged() {
+    let (env, client, admin) = setup();
+    let pending = Address::generate(&env);
+
+    client.propose_admin(&admin, &pending);
+
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_PROPOSAL_TTL + 1;
+    });
+
+    // Acceptance must fail; the current administrator stays in place.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.accept_admin(&pending);
+    }));
+    assert!(result.is_err());
+    assert_eq!(client.get_admin(), admin);
 }
 
 // ---------------------------------------------------------------------------
@@ -313,4 +363,6 @@ fn test_pagination_detects_roster_change_between_pages() {
     let restarted = client.list_merchants(&0, &10);
     assert_eq!(restarted.roster_revision, second.roster_revision);
     assert_eq!(restarted.merchants.len(), 3);
+}
+
 }
