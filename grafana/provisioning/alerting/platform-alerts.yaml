@@ -8,6 +8,13 @@ groups:
     rules:
 
       # Settlement failure rate > 5% → page on-call
+      #
+      # Minimum sample policy: the failure percentage only pages when at least
+      # 20 settlement attempts (failed + settled) occurred in the 5m window.
+      # This prevents a single failed settlement (or a handful of attempts) from
+      # firing the same critical signal as a broad outage. Individual failures
+      # remain inspectable via the settlement_failed_total metric and the
+      # per-failure detail in the alert description below.
       - uid: settlement_failure_rate_high
         title: Settlement Failure Rate High (> 5%)
         condition: C
@@ -22,6 +29,17 @@ groups:
               expr: |
                 rate(settlement_failed_total[5m])
                 / (rate(settlement_failed_total[5m]) + rate(payment_settled_total[5m]) + 0.0001)
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            queryType: ''
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: Prometheus
+            model:
+              expr: |
+                increase(settlement_failed_total[5m]) + increase(payment_settled_total[5m])
               intervalMs: 1000
               maxDataPoints: 43200
           - refId: C
@@ -48,7 +66,7 @@ groups:
         for: 5m
         annotations:
           summary: Settlement failure rate exceeded 5% over the last 5 minutes
-          description: 'Settlement failures: {{ $values.A.Value | humanizePercentage }} of total attempts'
+          description: 'Settlement failures: {{ $values.A.Value | humanizePercentage }} of total attempts (min sample policy: >= 20 attempts in 5m)'
           runbook_url: https://wiki.settliq.xyz/runbooks/settlement-failures
         labels:
           severity: critical
@@ -112,7 +130,16 @@ groups:
               to: 0
             datasourceUid: Prometheus
             model:
-              expr: bull_queue_waiting{queue=~".+"} + bull_queue_active{queue=~".+"}
+              expr: |
+                (
+                  sum by (queue, environment) (bull_queue_waiting{queue=~".+"})
+                  or 0 * sum by (queue, environment) (bull_queue_active{queue=~".+"})
+                )
+                +
+                (
+                  sum by (queue, environment) (bull_queue_active{queue=~".+"})
+                  or 0 * sum by (queue, environment) (bull_queue_waiting{queue=~".+"})
+                )
               intervalMs: 1000
               maxDataPoints: 43200
           - refId: C
@@ -157,9 +184,8 @@ groups:
             datasourceUid: Prometheus
             model:
               expr: |
-                (hour() >= 8 and hour() < 22)
-                and
-                increase(payment_settled_total[1h]) == 0
+                (sum(increase(payment_settled_total[1h])) == bool 0)
+                * on() ((hour() >= bool 8) * (hour() < bool 22))
               intervalMs: 1000
               maxDataPoints: 43200
           - refId: C

@@ -18,9 +18,14 @@ enum DataKey {
     MinAmount,
     MaxAmount,
     MaxBatchSize,
+    /// Optional aggregate cap (stroops) for total amount of a single batch.
+    /// When unset, no aggregate limit is enforced.
+    MaxBatchTotal,
     Counter,
     RegistryContract,
     Payment(BytesN<32>),
+    /// Merchant-scoped idempotency record for batch requests.
+    BatchRequest(Address, BytesN<32>),
 }
 
 /// A single payment input in the batch.
@@ -177,7 +182,49 @@ impl BatchPaymentContract {
         );
     }
 
+    /// Set or clear the optional aggregate batch total cap (stroops). Admin-only.
+    ///
+    /// `None` disables the aggregate cap. When set, the sum of all payment
+    /// amounts in a batch must be <= `max_total`. Units are stroops, the same
+    /// unit as individual payment amounts.
+    pub fn set_max_batch_total(env: Env, max_total: Option<i128>) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic!("contract not initialized"));
+        admin.require_auth();
+
+        match max_total {
+            Some(limit) => {
+                if limit <= 0 {
+                    panic!("max batch total must be > 0");
+                }
+                env.storage().instance().set(&DataKey::MaxBatchTotal, &limit);
+            }
+            None => {
+                env.storage().instance().remove(&DataKey::MaxBatchTotal);
+            }
+        }
+
+        env.events().publish(
+            (soroban_sdk::Symbol::new(&env, "MaxBatchTotalUpdated"),),
+            (max_total,),
+        );
+    }
+
+    /// Return the configured aggregate batch total cap (stroops), if any.
+    pub fn get_max_batch_total(env: Env) -> Option<i128> {
+        env.storage().instance().get(&DataKey::MaxBatchTotal)
+    }
+
     /// Create up to max_batch_size payments atomically in a single contract invocation.
+    ///
+    /// `request_id` is a merchant-scoped idempotency key. Submitting the same
+    /// `(merchant, request_id)` with an identical payload returns the original
+    /// payment IDs without creating new records or emitting events. Reusing the
+    /// same `request_id` with a different payload panics with
+    /// "batch request id conflict: payload mismatch".
     ///
     /// Validates every input before any state is written — if any item is
     /// invalid the entire batch reverts. Emits a `PaymentCreated` event for
@@ -187,6 +234,7 @@ impl BatchPaymentContract {
     pub fn create_batch(
         env: Env,
         merchant: Address,
+        request_id: BytesN<32>,
         payments: Vec<PaymentInput>,
     ) -> Vec<BytesN<32>> {
         merchant.require_auth();
@@ -218,6 +266,7 @@ impl BatchPaymentContract {
             .instance()
             .get(&DataKey::MaxBatchSize)
             .unwrap_or(DEFAULT_MAX_BATCH_SIZE);
+        let max_batch_total: Option<i128> = env.storage().instance().get(&DataKey::MaxBatchTotal);
 
         let count = payments.len();
         if count == 0 {
@@ -228,6 +277,7 @@ impl BatchPaymentContract {
         }
 
         // ── Validation pass (all items checked before any state write) ────────
+        let mut total: i128 = 0;
         for i in 0..count {
             let item = payments.get(i).unwrap();
             if item.amount < min_amount || item.amount > max_amount {
@@ -239,6 +289,28 @@ impl BatchPaymentContract {
             if item.memo.len() > MAX_MEMO_LEN {
                 panic!("payment at index {}: memo exceeds maximum length", i);
             }
+            total = total
+                .checked_add(item.amount)
+                .unwrap_or_else(|| panic!("batch total overflow"));
+        }
+        if let Some(limit) = max_batch_total {
+            if total > limit {
+                panic!("batch total exceeds configured aggregate limit");
+            }
+        }
+
+        // Idempotency: merchant-scoped request identity bound to payload.
+        let payload_hash = Self::payload_hash(&env, &merchant, &payments);
+        let request_key = DataKey::BatchRequest(merchant.clone(), request_id.clone());
+        if let Some(existing) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, BatchRequestRecord>(&request_key)
+        {
+            if existing.payload_hash == payload_hash {
+                return existing.payment_ids;
+            }
+            panic!("batch request id conflict: payload mismatch");
         }
 
         // ── Creation pass ─────────────────────────────────────────────────────
@@ -257,6 +329,8 @@ impl BatchPaymentContract {
             seed_bytes.extend_from_array(&(env.ledger().sequence() as u64).to_be_bytes());
             seed_bytes.extend_from_array(&new_counter.to_be_bytes());
             seed_bytes.append(&merchant.clone().to_xdr(&env));
+            let memo = item.memo.clone();
+            let customer = item.customer.clone();
             seed_bytes.extend_from_array(&item.amount.to_be_bytes());
             seed_bytes.append(&item.memo.clone().to_xdr(&env));
             seed_bytes.append(&item.customer.clone().to_xdr(&env));

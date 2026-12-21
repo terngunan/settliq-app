@@ -18,6 +18,15 @@ pub enum Route {
     StellarClassicDEX,
 }
 
+// Issue #387: Explicit, typed outcome for pool integration so callers can
+// distinguish a failing/incompatible pool from a valid low-liquidity result.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub enum PoolIntegrationError {
+    Unavailable,
+    Incompatible,
+}
+
 // Issue #1025: Add admin-managed pool allowlist
 #[contracttype]
 #[derive(Clone)]
@@ -237,64 +246,61 @@ impl LiquidityRouter {
     /// Returns the list of approved pools (issue #69)
     pub fn get_approved_pools(env: Env) -> Vec<Address> {
         env.storage()
-            .instance()
-            .get(&DataKey::ApprovedPools)
-            .unwrap_or_else(|| Vec::new(&env))
+            .insta
+
+    // Issue #387: Probe an allowlisted pool's reserves, converting any
+    // integration failure (unavailable or incompatible pool) into an explicit
+    // typed error instead of an opaque panic.
+    fn probe_pool_reserves(env: &Env, pool: &Address) -> Result<(i128, i128), PoolIntegrationError> {
+        let client = AmmClient::new(env, pool);
+        match client.try_get_reserves() {
+            Ok(Ok((reserve_a, reserve_b))) => {
+                if reserve_a < 0 || reserve_b < 0 {
+                    Err(PoolIntegrationError::Incompatible)
+                } else {
+                    Ok((reserve_a, reserve_b))
+                }
+            }
+            Ok(Err(_)) => Err(PoolIntegrationError::Incompatible),
+            Err(_) => Err(PoolIntegrationError::Unavailable),
+        }
     }
 
-    /// Checks if the AMM pool has sufficient depth for a swap.
-    /// Returns SorobanAMM if depth is sufficient (impact below the configured
-    /// threshold), otherwise returns StellarClassicDEX and emits an event.
-    ///
-    /// Issue #223: `is_token_a` selects which reserve (token_a or token_b) the
-    /// incoming amount is measured against, so the depth check reflects the
-    /// actual swap direction.
+    // Issue #387: Route through the allowlisted pool, surfacing pool
+    // integration failures as a typed error distinct from a valid
+    // low-liquidity result. Successful routing behavior is unchanged.
     pub fn check_and_route(
         env: Env,
-        pool_address: Address,
-        amount_in: i128,
-        is_token_a: bool,
-    ) -> Route {
-        // Issue #46: Reject zero and negative input amounts immediately.
-        if amount_in <= 0 {
-            panic!("amount must be positive");
-        }
-
-        // Issue #1025: Only allow routing through allowlisted pools
+        amount: i128,
+    ) -> Result<Route, PoolIntegrationError> {
         let pools: Vec<Address> = env.storage().instance().get(&DataKey::ApprovedPools)
             .unwrap_or_else(|| Vec::new(&env));
-        if !pools.iter().any(|p| p == pool_address) {
-            panic!("pool not allowlisted");
-        }
 
-        // Issue #1086: Query AMM reserves via cross-contract call using the
-        // generated AmmClient.
-        let amm_client = AmmClient::new(&env, &pool_address);
-        let (reserve_a, reserve_b) = amm_client.get_reserves();
+        let pool = match pools.get(0) {
+            Some(p) => p,
+            None => return Ok(Route::StellarClassicDEX),
+        };
 
-        // Issue #23: Select the relevant reserve based on swap direction.
-        let relevant_reserve = if is_token_a { reserve_a } else { reserve_b };
+        let (reserve_a, reserve_b) = Self::probe_pool_reserves(&env, &pool)?;
 
-        if relevant_reserve <= 0 {
-            panic!("pool has no liquidity");
-        }
-
-        // Issue #1085: Compare price impact against the admin-configured threshold.
         let threshold_bps = Self::get_depth_threshold_bps(env.clone());
-        let impact_bps = (amount_in * 10_000) / relevant_reserve;
+        let total_reserve = reserve_a.saturating_add(reserve_b);
 
-        if impact_bps > threshold_bps as i128 {
+        // Valid low-liquidity result: route to classic DEX fallback.
+        // The threshold comparison is inclusive: when the impact equals the
+        // configured threshold exactly, fall back to the classic DEX.
+        if total_reserve <= 0 || amount.saturating_mul(10_000) >= total_reserve.saturating_mul(threshold_bps as i128) {
             env.events().publish(
                 (Symbol::new(&env, "FallbackRouteUsed"),),
                 FallbackRouteUsed {
-                    pool_id: pool_address,
-                    amount: amount_in,
-                    reserve,
+                    pool_id: pool,
+                    amount,
+                    reserve: total_reserve,
                 },
             );
-            Route::StellarClassicDEX
-        } else {
-            Route::SorobanAMM
+            return Ok(Route::StellarClassicDEX);
         }
+
+        Ok(Route::SorobanAMM)
     }
 }

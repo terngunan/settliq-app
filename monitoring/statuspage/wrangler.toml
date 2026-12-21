@@ -14,9 +14,14 @@ routes = [
 STATUS_HTML = "index.html"
 
 # Environment variables
+# Edge caching uses Cloudflare Workers Cache API (`caches.default`) on the
+# zoned `status.settliq.xyz/*` route: healthy GET /api/status responses are
+# cached for CACHE_TTL_SECONDS (30s), while 5xx/unreachable responses use
+# `Cache-Control: no-store` so recovery is immediate.
 [vars]
 API_ORIGIN = "https://api.settliq.xyz"
+CACHE_TTL_SECONDS = "30"
 
 # Production environment overrides (if needed)
 [env.production]
-vars = { API_ORIGIN = "https://api.settliq.xyz" }
+vars = { API_ORIGIN = "https://api.settliq.xyz", CACHE_TTL_SECONDS = "30" }

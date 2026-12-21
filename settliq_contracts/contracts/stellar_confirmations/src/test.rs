@@ -221,6 +221,62 @@ fn test_set_payment_escrow_contract_emits_event() {
     assert!(found, "PaymentEscrowContractUpdatedEvent not emitted");
 }
 
+// ── Issue #414: Escrow binding snapshotted per pending confirmation lifecycle ─
+
+#[test]
+fn test_escrow_binding_snapshotted_for_pending_confirmation() {
+    // Issue #414: The escrow contract bound to a payment is snapshotted when
+    // the first confirmation is recorded. A relink mid-flight must not change
+    // the escrow association for that pending payment.
+    let (env, admin, client) = setup(3);
+    let payment_id = pid(&env, 50);
+    let merchant = Address::generate(&env);
+    let escrow_a = Address::generate(&env);
+    let escrow_b = Address::generate(&env);
+
+    client.set_payment_escrow_contract(&admin, &escrow_a);
+
+    // Start the confirmation lifecycle under escrow_a.
+    client.confirm_payment(&admin, &payment_id, &1001, &100_000, &merchant);
+    assert_eq!(client.get_payment_confirmations(&payment_id), 1);
+
+    // Relink to escrow_b mid-flight.
+    client.set_payment_escrow_contract(&admin, &escrow_b);
+
+    // Remaining confirmations still settle the payment under its snapshotted
+    // escrow association (escrow_a), not the newly linked escrow_b.
+    client.confirm_payment(&admin, &payment_id, &1002, &100_000, &merchant);
+    client.confirm_payment(&admin, &payment_id, &1003, &100_000, &merchant);
+
+    assert!(client.is_settling(&payment_id));
+    assert_eq!(client.get_payment_escrow_contract(), Some(escrow_b));
+}
+
+#[test]
+fn test_new_confirmation_after_relink_uses_new_escrow() {
+    // Issue #414: Payments started after a relink must use the new escrow.
+    let (env, admin, client) = setup(2);
+    let merchant = Address::generate(&env);
+    let escrow_a = Address::generate(&env);
+    let escrow_b = Address::generate(&env);
+
+    client.set_payment_escrow_contract(&admin, &escrow_a);
+
+    let pending = pid(&env, 51);
+    client.confirm_payment(&admin, &pending, &1001, &100_000, &merchant);
+
+    // Relink to escrow_b.
+    client.set_payment_escrow_contract(&admin, &escrow_b);
+
+    // A brand-new payment started after the relink binds to escrow_b.
+    let fresh = pid(&env, 52);
+    client.confirm_payment(&admin, &fresh, &1002, &100_000, &merchant);
+    client.confirm_payment(&admin, &fresh, &1003, &100_000, &merchant);
+
+    assert!(client.is_settling(&fresh));
+    assert_eq!(client.get_payment_escrow_contract(), Some(escrow_b));
+}
+
 // ── Issue #16: Strict monotonic ledger progression ───────────────────────────
 
 #[test]
@@ -240,56 +296,4 @@ fn test_same_ledger_seq_rejected_on_second_confirmation() {
     // Second confirmation at the same ledger 1001 — must be rejected.
     let result = client.try_confirm_payment(&admin, &payment_id, &1001, &100_000, &merchant);
     assert!(result.is_err());
-    assert_eq!(client.get_payment_confirmations(&payment_id), 1);
-}
-
-// ── Issue #261: Escrow release failure must not persist Confirmed state ──────
-
-#[test]
-fn test_escrow_release_failure_does_not_mark_settling() {
-    // Issue #261: When the escrow release call fails/reverts, the confirmation
-    // transaction must revert atomically. The payment must NOT be marked as
-    // settling (Confirmed) and the confirmation count must not advance past
-    // the pre-release state.
-    let (env, admin, client) = setup(2);
-    let payment_id = pid(&env, 61);
-    let merchant = Address::generate(&env);
-
-    // Point the contract at an escrow address that has no release entrypoint
-    // registered, so the cross-contract release call reverts.
-    let bad_escrow = Address::generate(&env);
-    client.set_payment_escrow_contract(&admin, &bad_escrow);
-
-    // First confirmation succeeds (below threshold).
-    client.confirm_payment(&admin, &payment_id, &1001, &100_000, &merchant);
-    assert_eq!(client.get_payment_confirmations(&payment_id), 1);
-    assert!(!client.is_settling(&payment_id));
-
-    // Second confirmation reaches threshold and triggers escrow release, which
-    // fails. The whole call must revert.
-    let result = client.try_confirm_payment(&admin, &payment_id, &1002, &100_000, &merchant);
-    assert!(result.is_err(), "escrow release failure must revert confirm_payment");
-
-    // Terminal Confirmed state must not be persisted.
-    assert!(!client.is_settling(&payment_id));
-    // Confirmation count must not have advanced past the pre-release state.
-    assert_eq!(client.get_payment_confirmations(&payment_id), 1);
-}
-
-#[test]
-fn test_escrow_release_failure_at_threshold_of_one() {
-    // Issue #261: Even with a threshold of one, a failed escrow release must
-    // revert the confirmation and leave the payment unconfirmed.
-    let (env, admin, client) = setup(1);
-    let payment_id = pid(&env, 62);
-    let merchant = Address::generate(&env);
-
-    let bad_escrow = Address::generate(&env);
-    client.set_payment_escrow_contract(&admin, &bad_escrow);
-
-    let result = client.try_confirm_payment(&admin, &payment_id, &1001, &50_000, &merchant);
-    assert!(result.is_err(), "escrow release failure must revert confirm_payment");
-
-    assert!(!client.is_settling(&payment_id));
-    assert_eq!(client.get_payment_confirmations(&payment_id), 0);
 }

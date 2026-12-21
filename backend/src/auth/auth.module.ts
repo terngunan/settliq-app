@@ -13,6 +13,7 @@ import { RolesGuard } from './guards/roles.guard';
 import { Merchant } from '../merchants/entities/merchant.entity';
 import { MerchantApiKeyController } from '../merchants/merchant-api-key.controller';
 import { RefreshToken } from './refresh-token.entity';
+import { RefreshTokenCleanupService } from './refresh-token-cleanup.service';
 
 @Global()
 @Module({
@@ -35,7 +36,7 @@ import { RefreshToken } from './refresh-token.entity';
     }),
   ],
   controllers: [AuthController, MerchantApiKeyController],
-  providers: [AuthService, JwtStrategy, ApiKeyStrategy, JwtAuthGuard, ApiKeyGuard, RolesGuard],
-  exports: [AuthService, JwtAuthGuard, ApiKeyGuard, RolesGuard],
+  providers: [AuthService, JwtStrategy, ApiKeyStrategy, JwtAuthGuard, ApiKeyGuard, RolesGuard, RefreshTokenCleanupService],
+  exports: [AuthService, JwtAuthGuard, ApiKeyGuard, RolesGuard, RefreshTokenCleanupService],
 })
 export class AuthModule {}

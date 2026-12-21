@@ -67,17 +67,18 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
-  # Formatting runs on its own pinned toolchain so rustfmt output does not
-  # drift with the floating `stable` channel used by the build jobs. Bump the
-  # version deliberately, and reformat in the same PR when doing so.
+  # Formatting runs on the toolchain pinned in settliq_contracts/rust-toolchain.toml
+  # so rustfmt output does not drift. Bump the version there deliberately, and
+  # reformat in the same PR when doing so.
   fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install pinned Rust with rustfmt
-        uses: dtolnay/rust-toolchain@1.85.0
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.85.0"
           components: rustfmt
 
       # Fails on any unformatted file. Local equivalent: `make fmt-check`.
@@ -91,8 +92,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.85.0"
           targets: wasm32v1-none
 
       # Caches ~/.cargo/registry, ~/.cargo/git, and the workspace target/
@@ -111,7 +113,7 @@ jobs:
       # the repository root, so every cargo invocation has to run from there.
       - name: cargo test
         working-directory: settliq_contracts
-        run: cargo test --locked
+        run: cargo test --locked --workspace
 
       - name: Generate coverage report
         working-directory: settliq_contracts
@@ -144,7 +146,7 @@ jobs:
       # Builds the wasm32v1-none release WASMs, the same target deploy.yml uses.
       - name: Build WASM contracts
         working-directory: settliq_contracts
-        run: cargo build --target wasm32v1-none --release
+        run: cargo build --locked --target wasm32v1-none --release
 
       # Every workspace member must produce exactly one WASM named after its
       # crate (hyphens become underscores). Fails if any expected file is

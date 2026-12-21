@@ -36,6 +36,10 @@ fn deploy_and_init(
     (client, admin)
 }
 
+fn req(env: &Env, n: u8) -> BytesN<32> {
+    BytesN::from_array(env, &[n; 32])
+}
+
 #[test]
 fn test_batch_of_1_payment() {
     let env = Env::default();
@@ -45,7 +49,7 @@ fn test_batch_of_1_payment() {
     let merchant = Address::generate(&env);
     let payments = soroban_sdk::vec![&env, make_payment(&env, 1000, "order-1")];
 
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 1), &payments);
     assert_eq!(ids.len(), 1);
 }
 
@@ -61,7 +65,7 @@ fn test_batch_of_10_payments() {
         payments.push_back(make_payment(&env, (i as i128 + 1) * 100, "order"));
     }
 
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 2), &payments);
     assert_eq!(ids.len(), 10);
 }
 
@@ -77,7 +81,7 @@ fn test_batch_of_20_payments() {
         payments.push_back(make_payment(&env, (i as i128 + 1) * 50, "batch-item"));
     }
 
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 3), &payments);
     assert_eq!(ids.len(), 20);
 }
 
@@ -94,7 +98,7 @@ fn test_batch_over_20_reverts() {
         payments.push_back(make_payment(&env, (i as i128 + 1) * 10, "over-limit"));
     }
 
-    client.create_batch(&merchant, &payments);
+    client.create_batch(&merchant, &req(&env, 4), &payments);
 }
 
 #[test]
@@ -116,7 +120,7 @@ fn test_amount_below_min_reverts_entire_batch() {
         },
     ];
 
-    client.create_batch(&merchant, &payments);
+    client.create_batch(&merchant, &req(&env, 5), &payments);
 }
 
 #[test]
@@ -136,7 +140,7 @@ fn test_empty_memo_reverts_entire_batch() {
         },
     ];
 
-    client.create_batch(&merchant, &payments);
+    client.create_batch(&merchant, &req(&env, 6), &payments);
 }
 
 #[test]
@@ -153,7 +157,7 @@ fn test_payment_created_events_emitted() {
         make_payment(&env, 300, "item-c"),
     ];
 
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 7), &payments);
     assert_eq!(ids.len(), 3);
 
     let events = env.events().all();
@@ -217,7 +221,7 @@ fn test_get_payment_returns_record_after_create_batch() {
         make_payment(&env, 750, "order-def"),
     ];
 
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 8), &payments);
     assert_eq!(ids.len(), 2);
 
     let id0 = ids.get(0).unwrap();
@@ -274,7 +278,7 @@ fn test_amount_min_minus_1_reverts() {
     let (client, _admin) = deploy_and_init(&env, 100, 1_000);
     let merchant = Address::generate(&env);
     let payments = soroban_sdk::vec![&env, make_payment(&env, 99, "below-min")];
-    client.create_batch(&merchant, &payments);
+    client.create_batch(&merchant, &req(&env, 9), &payments);
 }
 
 #[test]
@@ -284,7 +288,7 @@ fn test_amount_equal_min_succeeds() {
     let (client, _admin) = deploy_and_init(&env, 100, 1_000);
     let merchant = Address::generate(&env);
     let payments = soroban_sdk::vec![&env, make_payment(&env, 100, "at-min")];
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 10), &payments);
     assert_eq!(ids.len(), 1);
 }
 
@@ -295,7 +299,7 @@ fn test_amount_equal_max_succeeds() {
     let (client, _admin) = deploy_and_init(&env, 100, 1_000);
     let merchant = Address::generate(&env);
     let payments = soroban_sdk::vec![&env, make_payment(&env, 1_000, "at-max")];
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 11), &payments);
     assert_eq!(ids.len(), 1);
 }
 
@@ -307,7 +311,7 @@ fn test_amount_max_plus_1_reverts() {
     let (client, _admin) = deploy_and_init(&env, 100, 1_000);
     let merchant = Address::generate(&env);
     let payments = soroban_sdk::vec![&env, make_payment(&env, 1_001, "above-max")];
-    client.create_batch(&merchant, &payments);
+    client.create_batch(&merchant, &req(&env, 12), &payments);
 }
 
 #[test]
@@ -323,7 +327,7 @@ fn test_admin_can_update_limits_without_redeploy() {
     assert!(result.is_err());
 
     client.set_limits(&10, &10_000);
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 14), &payments);
     assert_eq!(ids.len(), 1);
 }
 
@@ -364,7 +368,7 @@ fn test_new_admin_can_set_limits_after_transfer() {
 
     let merchant = Address::generate(&env);
     let payments = soroban_sdk::vec![&env, make_payment(&env, 5_000, "above-old-max")];
-    let ids = client.create_batch(&merchant, &payments);
+    let ids = client.create_batch(&merchant, &req(&env, 15), &payments);
     assert_eq!(ids.len(), 1);
 }
 
@@ -376,4 +380,129 @@ fn test_transfer_admin_to_self_reverts() {
     let (client, admin) = deploy_and_init(&env, 1, 10_000);
 
     client.transfer_admin(&admin, &admin);
+}
+
+// --- Issue #376: merchant-scoped request identity / idempotency ---
+
+#[test]
+fn test_identical_request_returns_original_ids_and_no_new_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 10_000);
+    let merchant = Address::generate(&env);
+    let payments = soroban_sdk::vec![
+        &env,
+        make_payment(&env, 100, "order-a"),
+        make_payment(&env, 200, "order-b"),
+    ];
+    let request_id = req(&env, 77);
+
+    let first = client.create_batch(&merchant, &request_id, &payments);
+    let count_after_first = client.get_payment_count();
+    let events_after_first = env.events().all().len();
+
+    let second = client.create_batch(&merchant, &request_id, &payments);
+    assert_eq!(second, first);
+    assert_eq!(client.get_payment_count(), count_after_first);
+    assert_eq!(env.events().all().len(), events_after_first);
+}
+
+#[test]
+#[should_panic(expected = "batch request id conflict: payload mismatch")]
+fn test_same_request_id_with_changed_items_conflicts() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 10_000);
+    let merchant = Address::generate(&env);
+    let request_id = req(&env, 88);
+
+    let original = soroban_sdk::vec![&env, make_payment(&env, 100, "order-a")];
+    client.create_batch(&merchant, &request_id, &original);
+
+    let changed = soroban_sdk::vec![&env, make_payment(&env, 101, "order-a")];
+    client.create_batch(&merchant, &request_id, &changed);
+}
+
+#[test]
+fn test_same_request_id_different_merchants_isolated() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 10_000);
+    let merchant_a = Address::generate(&env);
+    let merchant_b = Address::generate(&env);
+    let request_id = req(&env, 99);
+    let payments = soroban_sdk::vec![&env, make_payment(&env, 100, "same")];
+
+    let ids_a = client.create_batch(&merchant_a, &request_id, &payments);
+    let ids_b = client.create_batch(&merchant_b, &request_id, &payments);
+    // Both succeed (scoped per merchant); IDs differ because merchant is in seed.
+    assert_eq!(ids_a.len(), 1);
+    assert_eq!(ids_b.len(), 1);
+    assert_ne!(ids_a.get(0).unwrap(), ids_b.get(0).unwrap());
+}
+
+// --- Issue #377: aggregate batch total cap ---
+
+#[test]
+fn test_batch_at_aggregate_limit_commits() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 10_000);
+    let merchant = Address::generate(&env);
+
+    client.set_max_batch_total(&Some(1_500));
+    assert_eq!(client.get_max_batch_total(), Some(1_500));
+
+    let payments = soroban_sdk::vec![
+        &env,
+        make_payment(&env, 500, "a"),
+        make_payment(&env, 500, "b"),
+        make_payment(&env, 500, "c"),
+    ];
+    let ids = client.create_batch(&merchant, &req(&env, 120), &payments);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(client.get_payment_count(), 3);
+}
+
+#[test]
+#[should_panic(expected = "batch total exceeds configured aggregate limit")]
+fn test_batch_above_aggregate_limit_reverts() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 10_000);
+    let merchant = Address::generate(&env);
+
+    client.set_max_batch_total(&Some(1_000));
+    let payments = soroban_sdk::vec![
+        &env,
+        make_payment(&env, 400, "a"),
+        make_payment(&env, 400, "b"),
+        make_payment(&env, 201, "c"), // total 1001, each item individually valid
+    ];
+    client.create_batch(&merchant, &req(&env, 121), &payments);
+}
+
+#[test]
+fn test_batch_above_aggregate_limit_leaves_counter_and_events_unchanged() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 10_000);
+    let merchant = Address::generate(&env);
+
+    // Commit a valid batch first to establish baseline.
+    let ok = soroban_sdk::vec![&env, make_payment(&env, 100, "ok")];
+    client.create_batch(&merchant, &req(&env, 130), &ok);
+    let count_before = client.get_payment_count();
+    let events_before = env.events().all().len();
+
+    client.set_max_batch_total(&Some(500));
+    let too_much = soroban_sdk::vec![
+        &env,
+        make_payment(&env, 300, "x"),
+        make_payment(&env, 300, "y"), // total 600 > 500, items individually valid
+    ];
+    let res = client.try_create_batch(&merchant, &req(&env, 131), &too_much);
+    assert!(res.is_err());
+    assert_eq!(client.get_payment_count(), count_before);
+    assert_eq!(env.events().all().len(), events_before);
 }

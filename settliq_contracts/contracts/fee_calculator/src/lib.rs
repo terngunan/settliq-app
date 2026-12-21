@@ -2,7 +2,7 @@
 
 mod test;
 
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, Vec};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env, Vec};
 
 const LEDGERS_PER_30_DAYS: u32 = 172_800;
 /// Number of sub-window buckets used to approximate a rolling 30-day window.
@@ -76,6 +76,8 @@ pub enum DataKey {
     FeeTiers,
     MinFeeStroops,
     MerchantVolume(Address),
+    /// Marks a settlement reference as already counted toward volume.
+    ProcessedSettlement(BytesN<32>),
 }
 
 #[contracttype]
@@ -237,6 +239,7 @@ impl FeeCalculatorContract {
         caller: Address,
         merchant: Address,
         amount: i128,
+        settlement_ref: BytesN<32>,
     ) -> (i128, i128, u32) {
         caller.require_auth();
         Self::require_authorized_caller(&env, &caller);
@@ -245,7 +248,14 @@ impl FeeCalculatorContract {
             panic!("amount must be > 0");
         }
 
-        let volume = Self::update_and_get_volume(&env, &merchant, amount);
+        let settlement_key = DataKey::ProcessedSettlement(settlement_ref);
+        let already_processed = env.storage().persistent().has(&settlement_key);
+        let volume = if already_processed {
+            Self::current_volume(&env, &merchant)
+        } else {
+            env.storage().persistent().set(&settlement_key, &true);
+            Self::update_and_get_volume(&env, &merchant, amount)
+        };
         let fee_bps = Self::select_fee_bps(&env, volume);
 
         let mut fee = amount
@@ -268,16 +278,18 @@ impl FeeCalculatorContract {
 
         let net = amount.checked_sub(fee).expect("underflow");
 
-        env.events().publish(
-            ("FEE", "tier_applied"),
-            TierAppliedEvent {
-                merchant,
-                volume_usdc: volume,
-                fee_bps,
-                fee,
-                net,
-            },
-        );
+        if !already_processed {
+            env.events().publish(
+                ("FEE", "tier_applied"),
+                TierAppliedEvent {
+                    merchant,
+                    volume_usdc: volume,
+                    fee_bps,
+                    fee,
+                    net,
+                },
+            );
+        }
 
         (fee, net, fee_bps)
     }

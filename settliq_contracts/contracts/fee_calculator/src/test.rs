@@ -2,7 +2,7 @@
 
 use super::*;
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::{vec, Address, Env, Vec};
+use soroban_sdk::{vec, Address, BytesN, Env, Vec};
 
 fn default_tiers(env: &Env) -> Vec<FeeTier> {
     vec![
@@ -32,13 +32,18 @@ fn setup(env: &Env) -> (Address, Address, FeeCalculatorContractClient<'_>) {
     (admin, settlement, client)
 }
 
+fn settlement_ref(env: &Env, id: u8) -> BytesN<32> {
+    BytesN::from_array(env, &[id; 32])
+}
+
 #[test]
 fn test_calculate_fee_base_tier() {
     let env = Env::default();
     let (_admin, settlement, client) = setup(&env);
     let merchant = Address::generate(&env);
 
-    let (fee, net, fee_bps) = client.calculate_fee(&settlement, &merchant, &1_000);
+    let (fee, net, fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &1_000, &settlement_ref(&env, 1));
     assert_eq!(fee_bps, 100);
     assert_eq!(fee, 10);
     assert_eq!(net, 990);
@@ -50,7 +55,7 @@ fn test_calculate_fee_rejects_zero_amount() {
     let (_admin, settlement, client) = setup(&env);
     let merchant = Address::generate(&env);
 
-    let result = client.try_calculate_fee(&settlement, &merchant, &0);
+    let result = client.try_calculate_fee(&settlement, &merchant, &0, &settlement_ref(&env, 1));
     assert!(result.is_err());
 }
 
@@ -61,7 +66,7 @@ fn test_calculate_fee_rejects_unauthorized_caller() {
     let merchant = Address::generate(&env);
     let attacker = Address::generate(&env);
 
-    let result = client.try_calculate_fee(&attacker, &merchant, &1_000);
+    let result = client.try_calculate_fee(&attacker, &merchant, &1_000, &settlement_ref(&env, 1));
     assert!(result.is_err());
 }
 
@@ -72,15 +77,18 @@ fn test_volume_tier_transition() {
     let merchant = Address::generate(&env);
 
     // First settlement stays in the base tier.
-    let (_, _, fee_bps) = client.calculate_fee(&settlement, &merchant, &5_000);
+    let (_, _, fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &5_000, &settlement_ref(&env, 1));
     assert_eq!(fee_bps, 100);
 
     // Crossing the 10_000 threshold moves the merchant to the 50 bps tier.
-    let (_, _, fee_bps) = client.calculate_fee(&settlement, &merchant, &6_000);
+    let (_, _, fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &6_000, &settlement_ref(&env, 2));
     assert_eq!(fee_bps, 50);
 
     // Crossing the 100_000 threshold moves the merchant to the 25 bps tier.
-    let (_, _, fee_bps) = client.calculate_fee(&settlement, &merchant, &100_000);
+    let (_, _, fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &100_000, &settlement_ref(&env, 3));
     assert_eq!(fee_bps, 25);
 }
 
@@ -92,7 +100,8 @@ fn test_min_fee_applied() {
 
     client.set_min_fee_stroops(&admin, &5);
 
-    let (fee, net, _fee_bps) = client.calculate_fee(&settlement, &merchant, &100);
+    let (fee, net, _fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &100, &settlement_ref(&env, 1));
     assert_eq!(fee, 5);
     assert_eq!(net, 95);
 }
@@ -105,7 +114,8 @@ fn test_min_fee_capped_at_amount() {
 
     client.set_min_fee_stroops(&admin, &1_000);
 
-    let (fee, net, _fee_bps) = client.calculate_fee(&settlement, &merchant, &100);
+    let (fee, net, _fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &100, &settlement_ref(&env, 1));
     assert_eq!(fee, 100);
     assert_eq!(net, 0);
 }
@@ -123,7 +133,8 @@ fn test_quote_fee_does_not_mutate_volume() {
 
     // A quote must not accrue volume: the first real settlement still sees
     // the base tier.
-    let (_, _, fee_bps) = client.calculate_fee(&settlement, &merchant, &1_000);
+    let (_, _, fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &1_000, &settlement_ref(&env, 1));
     assert_eq!(fee_bps, 100);
 }
 
@@ -136,13 +147,49 @@ fn test_attacker_cannot_grief_merchant_fee_tier() {
 
     // Attacker attempts to push the victim merchant's volume past the tier
     // threshold with no real settlement activity.
-    let result = client.try_calculate_fee(&attacker, &merchant, &1_000);
+    let result = client.try_calculate_fee(&attacker, &merchant, &1_000, &settlement_ref(&env, 1));
     assert!(result.is_err());
 
     // The victim merchant's volume is untouched, so the first legitimate
     // settlement still lands in the base tier.
-    let (_, _, fee_bps) = client.calculate_fee(&settlement, &merchant, &1_000);
+    let (_, _, fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &1_000, &settlement_ref(&env, 2));
     assert_eq!(fee_bps, 100);
+}
+
+#[test]
+fn test_repeated_settlement_reference_increments_volume_once() {
+    let env = Env::default();
+    let (_admin, settlement, client) = setup(&env);
+    let merchant = Address::generate(&env);
+    let reference = settlement_ref(&env, 7);
+
+    client.calculate_fee(&settlement, &merchant, &5_000, &reference);
+    assert_eq!(client.get_merchant_volume(&merchant), 5_000);
+
+    // Retrying the same settlement must not add volume again.
+    let (fee, net, fee_bps) = client.calculate_fee(&settlement, &merchant, &5_000, &reference);
+    assert_eq!(client.get_merchant_volume(&merchant), 5_000);
+    assert_eq!(fee_bps, 100);
+    assert_eq!(fee, 50);
+    assert_eq!(net, 4_950);
+}
+
+#[test]
+fn test_distinct_settlement_references_each_add_volume() {
+    let env = Env::default();
+    let (_admin, settlement, client) = setup(&env);
+    let merchant = Address::generate(&env);
+
+    client.calculate_fee(&settlement, &merchant, &4_000, &settlement_ref(&env, 1));
+    client.calculate_fee(&settlement, &merchant, &4_000, &settlement_ref(&env, 2));
+    assert_eq!(client.get_merchant_volume(&merchant), 8_000);
+
+    // A third distinct settlement crosses the first tier threshold.
+    let (_, _, fee_bps) =
+        client.calculate_fee(&settlement, &merchant, &4_000, &settlement_ref(&env, 3));
+    assert_eq!(client.get_merchant_volume(&merchant), 12_000);
+    assert_eq!(fee_bps, 50);
 }
 
 #[test]
