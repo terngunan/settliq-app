@@ -50,6 +50,49 @@
         }
       ],
       "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
+    },
+    {
+      "id": 4,
+      "title": "Settlement Failure Rate (sample-gated)",
+      "description": "Failure percentage is only shown when at least 20 settlement attempts occurred in the 5m window (minimum sample policy). Individual failures remain inspectable below.",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 8, "w": 6, "h": 4 },
+      "targets": [
+        {
+          "expr": "(sum(increase(settliq_settlements_total{status=\"failed\"}[5m])) / sum(increase(settliq_settlements_total[5m]))) and on() (sum(increase(settliq_settlements_total[5m])) >= 20)",
+          "legendFormat": "failure rate",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "insufficient samples (<20 attempts)",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 0.05 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "Individual Settlement Failures (5m)",
+      "description": "Raw count of failed settlement attempts, retained so single failures can be inspected without paging.",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 18, "y": 8, "w": 6, "h": 4 },
+      "targets": [
+        {
+          "expr": "sum(increase(settliq_settlements_total{status=\"failed\"}[5m]))",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } }
     }
   ]
 }

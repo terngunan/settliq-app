@@ -10,7 +10,24 @@ use soroban_sdk::{
     Symbol, Vec,
 };
 
-/// A single node in a Merkle inclusion proof.
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, vec, Address, BytesN, Env, Symbol, Vec};
+
+/// Minimum remaining TTL (in ledgers) before a persistent batch entry is
+/// extended. Roughly one day at 5s per ledger.
+const BATCH_TTL_THRESHOLD: u32 = 17_280;
+/// TTL (in ledgers) that persistent batch entries are extended to on write and
+/// read. Roughly 30 days at 5s per ledger, keeping historical Merkle roots
+/// available for proof verification.
+const BATCH_TTL_EXTEND_TO: u32 = 518_400;
+
+/// Maximum supported Merkle proof depth (number of sibling nodes).
+///
+/// Proofs deeper than this are rejected before any hashing work is performed,
+/// bounding verification cost. A proof at exactly this depth is still valid.
+/// This matches the batch model's supported tree height.
+pub const MAX_PROOF_DEPTH: u32 = 32;
+
+/// A single sibling node on the path from a leaf to the Merkle root.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MerkleProofNode {
@@ -170,6 +187,42 @@ impl ReconciliationContract {
         env.storage().persistent().get(&(BATCH_KEY, count - 1))
     }
 
+    /// Verifies a settlement proof against the current batch's Merkle root.
+    ///
+    /// Proofs deeper than [`MAX_PROOF_DEPTH`] are rejected (returning `false`)
+    /// before any hashing is performed.
+    pub fn verify_settlement(env: Env, payment_id: BytesN<32>, proof: Vec<MerkleProofNode>) -> bool {
+        if proof.len() > MAX_PROOF_DEPTH {
+            return false;
+        }
+        let current = match Self::get_current_batch(env.clone()) {
+            Some(b) => b,
+            None => return false,
+        };
+        Self::verify_against_root(&env, &current.merkle_root, &payment_id, &proof)
+    }
+
+    /// Verifies a settlement proof against a historical batch's Merkle root.
+    ///
+    /// Proofs deeper than [`MAX_PROOF_DEPTH`] are rejected (returning `false`)
+    /// before any hashing is performed.
+    pub fn verify_settlement_proof(
+        env: Env,
+        batch_id: u32,
+        payment_id: BytesN<32>,
+        proof: Vec<MerkleProofNode>,
+    ) -> bool {
+        if proof.len() > MAX_PROOF_DEPTH {
+            return false;
+        }
+        let batch = match Self::get_batch(env.clone(), batch_id) {
+            Some(b) => b,
+            None => return false,
+        };
+        Self::verify_against_root(&env, &batch.merkle_root, &payment_id, &proof)
+    }
+    }
+
     /// Archives (prunes) batches with ids up to and including `upper_batch_id`.
     pub fn archive_batches(env: Env, admin: Address, upper_batch_id: u32) {
         admin.require_auth();
@@ -196,6 +249,21 @@ impl ReconciliationContract {
                 upper_batch_id,
             },
         );
+    }
+
+    fn require_admin(env: &Env, caller: &Address) {
+        assert!(caller == &Self::get_admin(env.clone()), "Not admin");
+    }
+
+    /// Loads a batch from persistent storage, extending its TTL so historical
+    /// Merkle roots remain available for proof verification.
+    fn load_batch(env: &Env, batch_id: u32) -> Option<BatchRecord> {
+        let key = DataKey::Batch(batch_id);
+        let record: Option<BatchRecord> = env.storage().persistent().get(&key);
+        if record.is_some() {
+            env.storage().persistent().extend_ttl(&key, BATCH_TTL_THRESHOLD, BATCH_TTL_EXTEND_TO);
+        }
+        record
     }
 
     /// Hashes a payment id into a Merkle leaf.

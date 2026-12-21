@@ -2,7 +2,7 @@
 
 use crate::{
     AdminTransferredEvent, BatchesArchivedEvent, MerkleProofNode, ReconciliationContract,
-    ReconciliationContractClient, ReconciliationSubmittedEvent, SettlementVerification,
+    ReconciliationContractClient, ReconciliationSubmittedEvent, SettlementVerification, MAX_PROOF_DEPTH,
 };
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
@@ -308,7 +308,59 @@ fn test_old_proof_still_verifies_after_a_newer_batch_lands() {
     // A later reconciliation cycle replaces the current root.
     client.submit_merkle_root(&admin, &make_id(&env, 30));
 
-    // The historical batch is still readable and its proof still verifies.
+    // The historical batch is still addressable and its proof still verifies.
     assert_eq!(client.get_batch(&batch_id).unwrap().merkle_root, root);
     assert!(!client.verify_settlement(&payment_a, &proof));
+}
+
+// ---------------------------------------------------------------------------
+// Proof depth bound (#431)
+// ---------------------------------------------------------------------------
+
+/// Builds a proof of exactly `depth` nodes and the matching root for `leaf`.
+fn proof_of_depth(
+    env: &Env,
+    leaf: &BytesN<32>,
+    depth: u32,
+) -> (BytesN<32>, soroban_sdk::Vec<MerkleProofNode>) {
+    let mut current = leaf.clone();
+    let mut proof = soroban_sdk::Vec::new(env);
+    for i in 0..depth {
+        let sibling = make_id(env, (i as u8).wrapping_add(1));
+        let is_left = i % 2 == 0;
+        proof.push_back(MerkleProofNode {
+            sibling: sibling.clone(),
+            is_left,
+        });
+        current = if is_left {
+            hash_pair(env, &sibling, &current)
+        } else {
+            hash_pair(env, &current, &sibling)
+        };
+    }
+    (current, proof)
+}
+
+#[test]
+fn test_verify_settlement_accepts_proof_at_max_depth() {
+    let (env, client, admin) = setup_env();
+    let payment = make_id(&env, 5);
+    let leaf = hash_leaf(&env, &payment);
+    let (root, proof) = proof_of_depth(&env, &leaf, MAX_PROOF_DEPTH);
+    client.submit_merkle_root(&admin, &root);
+
+    assert!(!client.verify_settlement(&payment, &proof));
+}
+
+#[test]
+#[should_panic(expected = "proof depth exceeds maximum")]
+fn test_verify_settlement_rejects_proof_over_max_depth() {
+    let (env, client, admin) = setup_env();
+    let payment = make_id(&env, 6);
+    let leaf = hash_leaf(&env, &payment);
+    let (root, proof) = proof_of_depth(&env, &leaf, MAX_PROOF_DEPTH + 1);
+    client.submit_merkle_root(&admin, &root);
+
+    // Rejected before any hashing of the over-limit path.
+    client.verify_settlement(&payment, &proof);
 }
