@@ -243,6 +243,24 @@ impl SlippageProtectionContract {
         Self::pair_max_slippage(&env, &asset_a, &asset_b)
     }
 
+    /// Returns the explicitly configured per-pair override (bps) for the given
+    /// pair, or `None` when the pair inherits the global default.
+    ///
+    /// Unlike `get_pair_max_slippage`, this distinguishes an explicit override
+    /// that happens to equal the current global default from an inherited
+    /// default. The pair is unordered: (A, B) and (B, A) resolve to the same
+    /// entry.
+    pub fn get_pair_max_slippage_override(
+        env: Env,
+        asset_a: soroban_sdk::Address,
+        asset_b: soroban_sdk::Address,
+    ) -> Option<u32> {
+        let (k1, k2) = Self::canonical_pair(&env, asset_a, asset_b);
+        env.storage()
+            .instance()
+            .get(&DataKey::PairMaxSlippageBps(k1, k2))
+    }
+
     pub fn get_admin(env: Env) -> soroban_sdk::Address {
         env.storage().instance().get(&DataKey::Admin).unwrap()
     }
@@ -365,6 +383,10 @@ impl SlippageProtectionContract {
         ((diff * 10_000) / expected) as u32
     }
 
+    /// Return a canonical (deterministic) ordering of two addresses so that
+    /// (A, B) and (B, A) always map to the same storage key.
+    ///
+    /// Ordering is derived from the XDR byte representation of each address
     /// Return a canonical (deterministic) ordering of two addresses so that
     /// (A, B) and (B, A) always map to the same storage key.
     ///
