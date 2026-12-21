@@ -95,6 +95,102 @@ then the multi-argument ones. `merchant_registry` is deployed before
 Contract IDs for every deployed contract are written to the job summary and
 exposed as job outputs named `<contract>_id`.
 
+## Post-deploy verification (read-only)
+
+After a `testnet` or `mainnet` deployment completes, verify live contract
+wiring and administrative addresses using read-only simulations (`--send=no`).
+Nothing is submitted on-chain and no contract state is modified.
+
+### 1. Export network and emitted contract IDs
+
+Read the emitted IDs from the GitHub Actions job summary, job outputs
+(`<contract>_id`), or the `deployment-manifest-${NETWORK}.json` artifact:
+
+```bash
+export NETWORK=testnet # or mainnet
+export SOURCE_ACCOUNT=deployer # local key alias or public key used for simulation
+
+export DEPLOY_ADMIN="<TESTNET_OR_MAINNET_DEPLOY_ADMIN>"
+export RBAC_SUPER_ADMIN="<TESTNET_OR_MAINNET_RBAC_SUPER_ADMIN>"
+export XLM_TOKEN="<TESTNET_OR_MAINNET_XLM_TOKEN>"
+export USDC_TOKEN="<TESTNET_OR_MAINNET_USDC_TOKEN>"
+export ESCROW_DEFAULT_TTL_LEDGERS="<TESTNET_OR_MAINNET_ESCROW_DEFAULT_TTL_LEDGERS>"
+
+# Emitted contract IDs (from deployment-manifest-${NETWORK}.json or job outputs)
+export PAYMENT_ESCROW_ID="<payment_escrow_id>"
+export MERCHANT_REGISTRY_ID="<merchant_registry_id>"
+export EXPECTED_REGISTRY_ID="${REGISTRY_ADDRESS:-$MERCHANT_REGISTRY_ID}"
+export RBAC_ACCESS_ID="<rbac_access_id>"
+```
+
+### 2. Verify `payment_escrow` wiring and parameters
+
+Check that `payment_escrow` is bound to the intended `merchant_registry`,
+tokens, and default TTL:
+
+```bash
+invoke_ro() {
+  stellar contract invoke \
+    --id "$1" \
+    --source "$SOURCE_ACCOUNT" \
+    --network "$NETWORK" \
+    --send=no \
+    -- "${@:2}"
+}
+
+# 1) Registry binding (detects null or mismatched registry)
+ACTUAL_REGISTRY=$(invoke_ro "$PAYMENT_ESCROW_ID" get_registry | tr -d '"')
+if [ "$ACTUAL_REGISTRY" != "$EXPECTED_REGISTRY_ID" ]; then
+  echo "MISMATCH: payment_escrow.get_registry() = '$ACTUAL_REGISTRY', expected '$EXPECTED_REGISTRY_ID'" >&2
+  exit 1
+fi
+
+# Confirm the bound registry responds as a merchant_registry
+invoke_ro "$ACTUAL_REGISTRY" merchant_count >/dev/null
+
+# 2) Token and TTL wiring
+ACTUAL_XLM=$(invoke_ro "$PAYMENT_ESCROW_ID" get_xlm_token | tr -d '"')
+ACTUAL_USDC=$(invoke_ro "$PAYMENT_ESCROW_ID" get_usdc_token | tr -d '"')
+ACTUAL_TTL=$(invoke_ro "$PAYMENT_ESCROW_ID" get_default_ttl_ledgers | tr -d '"')
+
+[ "$ACTUAL_XLM" = "$XLM_TOKEN" ] || { echo "MISMATCH: xlm_token=$ACTUAL_XLM" >&2; exit 1; }
+[ "$ACTUAL_USDC" = "$USDC_TOKEN" ] || { echo "MISMATCH: usdc_token=$ACTUAL_USDC" >&2; exit 1; }
+[ "$ACTUAL_TTL" = "$ESCROW_DEFAULT_TTL_LEDGERS" ] || { echo "MISMATCH: default_ttl=$ACTUAL_TTL" >&2; exit 1; }
+```
+
+### 3. Verify administrative addresses across contracts
+
+Confirm `get_admin()` returns `DEPLOY_ADMIN` for each admin-governed contract
+and `rbac_access` recognizes `RBAC_SUPER_ADMIN`:
+
+```bash
+ADMIN_CONTRACTS=(
+  "$PAYMENT_ESCROW_ID"
+  "$MERCHANT_REGISTRY_ID"
+  "<admin_timelock_id>"
+  "<batch_payments_id>"
+  "<fee_calculator_id>"
+  "<fee_distributor_id>"
+  "<liquidity_router_id>"
+  "<platform_stats_id>"
+  "<reconciliation_id>"
+  "<settlement_ledger_id>"
+  "<slippage_protection_id>"
+)
+
+for cid in "${ADMIN_CONTRACTS[@]}"; do
+  actual_admin=$(invoke_ro "$cid" get_admin | tr -d '"')
+  if [ "$actual_admin" != "$DEPLOY_ADMIN" ]; then
+    echo "MISMATCH: $cid.get_admin() = '$actual_admin', expected '$DEPLOY_ADMIN'" >&2
+    exit 1
+  fi
+done
+
+SUPER_COUNT=$(invoke_ro "$RBAC_ACCESS_ID" get_super_admin_count | tr -d '"')
+SUPER_ROLE=$(invoke_ro "$RBAC_ACCESS_ID" get_role --account "$RBAC_SUPER_ADMIN" | tr -d '"')
+echo "OK ($NETWORK): registry=$ACTUAL_REGISTRY, super_admins=$SUPER_COUNT, super_admin_role=$SUPER_ROLE"
+```
+
 ## Cloudflare Worker (statuspage)
 
 The statuspage Worker in `monitoring/statuspage/` is deployed with Wrangler from
@@ -119,6 +215,15 @@ automatically. In CI/CD, set it from a repository secret:
 For local deploys, export the same variables (or run `wrangler login`) before
 `npx wrangler deploy`. Verify the config without deploying using
 `npx wrangler deploy --dry-run`.
+
+## Grafana cache hit-rate observation window
+
+The `Exchange Rate Cache Hit Rate (Current)` panel in
+`grafana/dashboards/cache-metrics.json` computes the hit rate over a **5-minute
+minimum observation window** (`rate(...[5m])`). When there are no cache requests
+in that window the panel renders an explicit `Idle (no traffic)` state instead
+of dividing zero by zero; when requests exist it shows the numeric hit rate
+(0% for all misses, up to 100% for a normal mixture).
 
 ## Related
 

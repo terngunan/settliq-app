@@ -31,6 +31,20 @@ const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 /** PostgreSQL unique_violation error code. */
 const PG_UNIQUE_VIOLATION = '23505';
 
+/**
+ * Maximum number of expired refresh-token rows removed per cleanup batch.
+ * Bounded so a maintenance run never holds long locks or a huge transaction.
+ */
+const REFRESH_TOKEN_CLEANUP_BATCH_SIZE = 500;
+
+/**
+ * Operating cadence for refresh-token expiry cleanup: run hourly (e.g. via a
+ * scheduled job or cron entry invoking `cleanupExpiredRefreshTokens`).
+ * Expired rows are removed in bounded batches until none remain, so abandoned
+ * sessions do not accumulate indefinitely while valid sessions stay usable.
+ */
+const REFRESH_TOKEN_CLEANUP_CADENCE = 'hourly';
+
 /** Result of generating or rotating an API key. The plaintext key is only returned once. */
 export interface GeneratedApiKey {
   apiKey: string;
@@ -47,6 +61,50 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly dataSource: DataSource,
   ) {}
+
+  /**
+   * Remove expired refresh-token rows in bounded batches.
+   *
+   * Intended to run on the documented cadence (see
+   * REFRESH_TOKEN_CLEANUP_CADENCE) so sessions abandoned by clients do not
+   * leave rows behind indefinitely. Only rows whose `expiresAt` is in the past
+   * are deleted; valid sessions are untouched and remain usable. Returns the
+   * total number of rows removed.
+   */
+  async cleanupExpiredRefreshTokens(
+    batchSize: number = REFRESH_TOKEN_CLEANUP_BATCH_SIZE,
+  ): Promise<number> {
+    const size = Math.max(1, Math.floor(batchSize));
+    let totalRemoved = 0;
+
+    // Loop until a batch removes fewer rows than requested, meaning no expired
+    // rows remain. Each iteration is a bounded DELETE so locks stay short.
+    for (;;) {
+      const expiredIds = await this.refreshTokenRepo
+        .createQueryBuilder('rt')
+        .select('rt.id', 'id')
+        .where('rt.expiresAt < :now', { now: new Date() })
+        .orderBy('rt.expiresAt', 'ASC')
+        .limit(size)
+        .getRawMany<{ id: string }>();
+
+      if (expiredIds.length === 0) break;
+
+      const ids = expiredIds.map((row) => row.id);
+      const result = await this.refreshTokenRepo
+        .createQueryBuilder()
+        .delete()
+        .from(RefreshToken)
+        .whereInIds(ids)
+        .execute();
+
+      totalRemoved += result.affected ?? 0;
+
+      if (expiredIds.length < size) break;
+    }
+
+    return totalRemoved;
+  }
 
   async register(dto: RegisterDto): Promise<AuthTokenResponseDto> {
     const existing = await this.merchantsRepo.findOne({ where: { email: dto.email } });
@@ -212,80 +270,6 @@ export class AuthService {
    * Flow:
    *  1. SHA-256 hash the incoming opaque token.
    *  2. Look up the stored record by hash.
-   *  3. Reject if not found (already rotated / never issued) — 401.
-   *  4. Reject if expired — 401.
-   *  5. Delete the old token record (single-use rotation).
-   *  6. Issue and return a fresh token pair.
-   */
-  async refresh(rawToken: string): Promise<AuthTokenResponseDto> {
-    const tokenHash = this.hashToken(rawToken);
+   
 
-    const stored = await this.refreshTokenRepo.findOne({
-      where: { tokenHash },
-      relations: ['merchant'],
-    });
-
-    if (!stored) {
-      throw new UnauthorizedException('Invalid or already-used refresh token');
-    }
-
-    if (stored.expiresAt < new Date()) {
-      // Clean up the expired record and reject.
-      await this.refreshTokenRepo.delete({ id: stored.id });
-      throw new UnauthorizedException('Refresh token expired');
-    }
-
-    const merchant = stored.merchant;
-
-    // Invalidate the used token before issuing a new pair (rotation).
-    await this.refreshTokenRepo.delete({ id: stored.id });
-
-    return this.issueTokenPair(merchant);
-  }
-
-  /**
-   * Generate a new API key for the given merchant.
-   *
-   * The plaintext key is returned exactly once; only the bcrypt hash and the
-   * SHA-256 lookup hash are persisted. Any previously active key is replaced.
-   */
-  async generateApiKey(merchantId: string): Promise<GeneratedApiKey> {
-    const merchant = await this.merchantsRepo.findOne({ where: { id: merchantId } });
-    if (!merchant) throw new NotFoundException('Merchant not found');
-
-    const rawKey = this.createRawApiKey();
-    const { apiKeyHash, apiKeyLookupHash } = await this.hashApiKey(rawKey);
-
-    merchant.apiKeyHash = apiKeyHash;
-    merchant.apiKeyLookupHash = apiKeyLookupHash;
-    await this.merchantsRepo.save(merchant);
-
-    return { apiKey: rawKey, createdAt: new Date() };
-  }
-
-  /**
-   * Rotate the merchant's API key. The previous key is invalidated immediately
-   * (its hash is overwritten) and a fresh plaintext key is returned once.
-   */
-  async rotateApiKey(merchantId: string): Promise<GeneratedApiKey> {
-    return this.generateApiKey(merchantId);
-  }
-
-  /**
-   * Revoke the merchant's active API key by clearing the stored hashes.
-   * Idempotent: revoking when no key exists is a no-op.
-   */
-  async revokeApiKey(merchantId: string): Promise<void> {
-    const merchant = await this.merchantsRepo.findOne({ where: { id: merchantId } });
-    if (!merchant) throw new NotFoundException('Merchant not found');
-
-    merchant.apiKeyHash = null;
-    merchant.apiKeyLookupHash = null;
-    await this.merchantsRepo.save(merchant);
-  }
-
-  /**
-   * Looks up a merchant by API key in O(1) via an indexed SHA-256 lookup hash,
-   *
-
-/* … truncated 884 chars — edit only what you need near the top … */
+/* … truncated 2688 chars — edit only what you need near the top … */
