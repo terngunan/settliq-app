@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, testutils::Events, testutils::Ledger, Env, IntoVal, Symbol};
+use soroban_sdk::{
+    testutils::Address as _, testutils::Events, testutils::Ledger, Env, IntoVal, Symbol, TryFromVal,
+};
 
 fn setup() -> (Env, PlatformStatsContractClient<'static>, Address) {
     let env = Env::default();
@@ -72,17 +74,15 @@ fn test_record_merchant_emits_event() {
     client.record_merchant(&admin, &1u64);
 
     let events = env.events().all();
-    let last = events.last().unwrap();
+    let (addr, topics, data) = events.last().unwrap();
     let expected = MerchantRecordedEvent {
         total_merchants: 1,
     };
+    assert_eq!(addr, client.address);
+    assert_eq!(topics, (Symbol::new(&env, "merchant"),).into_val(&env));
     assert_eq!(
-        last,
-        (
-            client.address.clone(),
-            (Symbol::new(&env, "merchant"),).into_val(&env),
-            expected.into_val(&env),
-        )
+        MerchantRecordedEvent::try_from_val(&env, &data).unwrap(),
+        expected
     );
 }
 
@@ -92,7 +92,7 @@ fn test_record_payment_emits_event() {
     client.record_payment(&admin, &10_000_000i128, &true, &1u64);
 
     let events = env.events().all();
-    let last = events.last().unwrap();
+    let (addr, topics, data) = events.last().unwrap();
     let expected = PaymentRecordedEvent {
         amount_usd: 10_000_000,
         settled: true,
@@ -100,13 +100,11 @@ fn test_record_payment_emits_event() {
         total_settled_volume_usd: 10_000_000,
         active_payments_24h: 1,
     };
+    assert_eq!(addr, client.address);
+    assert_eq!(topics, (Symbol::new(&env, "payment"),).into_val(&env));
     assert_eq!(
-        last,
-        (
-            client.address.clone(),
-            (Symbol::new(&env, "payment"),).into_val(&env),
-            expected.into_val(&env),
-        )
+        PaymentRecordedEvent::try_from_val(&env, &data).unwrap(),
+        expected
     );
 }
 
@@ -186,15 +184,13 @@ fn test_set_partner_ok_emits_event() {
     client.set_partner_ok(&admin, &false);
 
     let events = env.events().all();
-    let last = events.last().unwrap();
+    let (addr, topics, data) = events.last().unwrap();
     let expected = PartnerHealthUpdatedEvent { partner_ok: false };
+    assert_eq!(addr, client.address);
+    assert_eq!(topics, (Symbol::new(&env, "partner"),).into_val(&env));
     assert_eq!(
-        last,
-        (
-            client.address.clone(),
-            (Symbol::new(&env, "partner"),).into_val(&env),
-            expected.into_val(&env),
-        )
+        PartnerHealthUpdatedEvent::try_from_val(&env, &data).unwrap(),
+        expected
     );
 }
 
@@ -343,4 +339,35 @@ fn test_admin_transfer() {
     assert!(client.try_transfer_admin(&admin, &successor).is_err());
     client.transfer_admin(&successor, &admin);
     assert_eq!(client.get_admin(), admin);
+}
+
+#[test]
+fn test_rolling_window_preserves_activity_across_consecutive_ledgers_at_boundary() {
+    let (env, client, admin) = setup();
+
+    // Record payments right before the 24h boundary (ledger ACTIVE_WINDOW_LEDGERS - 1).
+    env.ledger().set_sequence_number(ACTIVE_WINDOW_LEDGERS - 1);
+    client.record_payment(&admin, &1_000_000i128, &true);
+    client.record_payment(&admin, &2_000_000i128, &true);
+    assert_eq!(client.stats().active_payments_24h, 2);
+
+    // Advance by a single consecutive ledger across the boundary.
+    // The payments occurred 1 ledger ago, well within the 24h window.
+    env.ledger().set_sequence_number(ACTIVE_WINDOW_LEDGERS);
+    assert_eq!(client.stats().active_payments_24h, 2);
+
+    // Record one more payment just after the boundary.
+    client.record_payment(&admin, &3_000_000i128, &true);
+    assert_eq!(client.stats().active_payments_24h, 3);
+
+    // Advance past the 24h window for the pre-boundary slot, while keeping the
+    // post-boundary slot within 24h: only the post-boundary payment remains.
+    env.ledger()
+        .set_sequence_number(2 * ACTIVE_WINDOW_LEDGERS - 1);
+    assert_eq!(client.stats().active_payments_24h, 1);
+
+    // Advance into the next window so the post-boundary slot also expires.
+    env.ledger()
+        .set_sequence_number(2 * ACTIVE_WINDOW_LEDGERS + ACTIVE_SLOT_LEDGERS);
+    assert_eq!(client.stats().active_payments_24h, 0);
 }
