@@ -24,9 +24,11 @@ scrape_configs:
             level: level
             message: message
             correlationId: correlationId
+      # Keep only low-cardinality fields as stream labels; correlationId remains
+      # searchable in Loki via `| json | correlationId =~ "$correlationId"`
+      # (and must remain unindexed if migrated to Grafana Alloy).
       - labels:
           level:
-          correlationId:
       - timestamp:
           source: timestamp
           format: RFC3339
