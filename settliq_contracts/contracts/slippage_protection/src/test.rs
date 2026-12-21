@@ -283,3 +283,75 @@ fn test_pair_override_does_not_affect_other_pairs() {
     // Pair (A, C) must still use the global default (100 bps).
     assert_eq!(client.get_pair_max_slippage(&token_a, &token_c), 100);
 }
+// ── Issue #412: bounded pair policy registry ─────────────────────────────────
+
+#[test]
+fn test_pair_policy_registry_at_capacity_remains_manageable() {
+    let (env, client, admin) = setup_env();
+    let max_pairs = client.get_max_pair_policies();
+    assert!(max_pairs > 0);
+
+    let mut first_a = Address::generate(&env);
+    let mut first_b = Address::generate(&env);
+    for i in 0..max_pairs {
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        if i == 0 {
+            first_a = a.clone();
+            first_b = b.clone();
+        }
+        client.set_pair_max_slippage(&admin, &a, &b, &50);
+    }
+
+    // At capacity, canonical lookup (both orders) still works.
+    assert_eq!(client.get_pair_max_slippage(&first_a, &first_b), 50);
+    assert_eq!(client.get_pair_max_slippage(&first_b, &first_a), 50);
+
+    // Updating an existing pair at capacity is allowed.
+    client.set_pair_max_slippage(&admin, &first_a, &first_b, &75);
+    assert_eq!(client.get_pair_max_slippage(&first_a, &first_b), 75);
+
+    // Removal frees a slot and restores the global default.
+    client.remove_pair_max_slippage(&admin, &first_a, &first_b);
+    assert_eq!(client.get_pair_max_slippage(&first_a, &first_b), 100);
+
+    // A new pair can now be registered.
+    let new_a = Address::generate(&env);
+    let new_b = Address::generate(&env);
+    client.set_pair_max_slippage(&admin, &new_a, &new_b, &60);
+    assert_eq!(client.get_pair_max_slippage(&new_a, &new_b), 60);
+}
+
+#[test]
+#[should_panic(expected = "PairPolicyLimitReached")]
+fn test_pair_policy_registry_rejects_overflow() {
+    let (env, client, admin) = setup_env();
+    let max_pairs = client.get_max_pair_policies();
+
+    for _ in 0..max_pairs {
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        client.set_pair_max_slippage(&admin, &a, &b, &50);
+    }
+
+    // One more distinct pair exceeds the roster limit.
+    let extra_a = Address::generate(&env);
+    let extra_b = Address::generate(&env);
+    client.set_pair_max_slippage(&admin, &extra_a, &extra_b, &50);
+}
+
+#[test]
+fn test_remove_pair_policy_is_commutative_and_idempotent() {
+    let (env, client, admin) = setup_env();
+    let token_a = Address::generate(&env);
+    let token_b = Address::generate(&env);
+
+    client.set_pair_max_slippage(&admin, &token_a, &token_b, &50);
+    // Remove using reversed order — canonical removal must still apply.
+    client.remove_pair_max_slippage(&admin, &token_b, &token_a);
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 100);
+
+    // Removing a non-existent pair is a no-op.
+    client.remove_pair_max_slippage(&admin, &token_a, &token_b);
+    assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 100);
+}

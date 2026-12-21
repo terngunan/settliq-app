@@ -150,6 +150,26 @@
       margin-bottom: 2rem;
     }
 
+    .meta-times {
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+
+    .stale-badge {
+      display: inline-block;
+      margin-left: 0.4rem;
+      padding: 0.05rem 0.4rem;
+      border-radius: 4px;
+      font-size: 0.6875rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: rgba(245,158,11,0.15);
+      color: var(--yellow);
+      border: 1px solid rgba(245,158,11,0.4);
+    }
+
     .refresh-btn {
       background: none;
       border: 1px solid var(--border);
@@ -214,7 +234,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="logo">Sett<span>liq</span> Status</div>
+      <h1 class="logo">Sett<span>liq</span> Status</h1>
       <div id="overall-badge" class="overall-badge loading">
         <span class="dot pulse"></span>
         <span id="overall-text">Checking…</span>
@@ -226,7 +246,7 @@
       <p id="incident-text"></p>
     </div>
 
-    <p class="section-title">Components</p>
+    <h2 class="section-title">Components</h2>
 
     <div class="components-card" id="components-card">
       <!-- Skeleton rows while loading -->
@@ -253,7 +273,10 @@
     </div>
 
     <div class="meta-row">
-      <span id="last-updated">Last checked: —</span>
+      <div class="meta-times">
+        <span id="last-updated">Last checked: —</span>
+        <span id="upstream-observed">Upstream observed: —</span>
+      </div>
       <button class="refresh-btn" onclick="fetchStatus()">↻ Refresh</button>
     </div>
 
@@ -275,6 +298,8 @@
     // environment (via the worker proxy) instead of production.
     const API_BASE = window.__API_BASE__ || '/api/status';
     const POLL_INTERVAL_MS = 60_000;
+    // Upstream observations older than this are marked stale in the UI.
+    const FRESHNESS_THRESHOLD_MS = 5 * 60_000;
 
     // ─── Component display configuration ───────────────────────────────────────
     const COMPONENT_META = {

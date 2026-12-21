@@ -1069,3 +1069,217 @@ fn test_resolve_dispute_split_after_partial_release() {
     assert_eq!(token_client.balance(&customer), 860_000_000);
     assert_eq!(token_client.balance(&contract_id), 0);
 }
+
+#[test]
+fn test_rotate_emergency_signer_replaces_retired_and_enables_new_signer() {
+    use soroban_sdk::{testutils::Events as _, IntoVal};
+
+    let (
+        env,
+        client,
+        contract_id,
+        _admin,
+        customer,
+        merchant,
+        usdc,
+        _xlm,
+        signer_one,
+        signer_two,
+        signer_three,
+        treasury,
+    ) = setup_env();
+
+    let new_signer = Address::generate(&env);
+
+    client.rotate_emergency_signer(
+        &signer_one,
+        &signer_one,
+        &signer_two,
+        &signer_three,
+        &new_signer,
+    );
+
+    // Audit event was published on the rotate_emergency_signer invocation.
+    let events = env.events().all();
+    let (_addr, topics, _data) = events.last().unwrap();
+    let expected_topics: soroban_sdk::Vec<soroban_sdk::Val> = (
+        String::from_str(&env, "ESCROW"),
+        String::from_str(&env, "emergency_signer_rotated"),
+    )
+        .into_val(&env);
+    assert_eq!(topics, expected_topics);
+
+    let roster = client.get_emergency_signers();
+    assert_eq!(roster.len(), 3);
+    assert!(roster.iter().any(|s| s == signer_one));
+    assert!(roster.iter().any(|s| s == signer_two));
+    assert!(roster.iter().any(|s| s == new_signer));
+    assert!(!roster.iter().any(|s| s == signer_three));
+
+    // Retired signer loses eligibility.
+    let payment_id = make_id(&env, 90);
+    deposit_default_ttl(&client, &customer, &payment_id, &merchant, 100_000_000i128);
+    assert!(client
+        .try_emergency_drain(&signer_one, &signer_one, &signer_three, &AssetType::Usdc)
+        .is_err());
+
+    // Replacement signer can participate in quorum.
+    let drained = client.emergency_drain(&signer_one, &signer_one, &new_signer, &AssetType::Usdc);
+    assert_eq!(drained, 100_000_000);
+    let token_client = token::Client::new(&env, &usdc);
+    assert_eq!(token_client.balance(&contract_id), 0);
+    assert_eq!(token_client.balance(&treasury), 100_000_000);
+}
+
+#[test]
+fn test_rotate_emergency_signer_rejects_invalid_roster_or_quorum() {
+    let (
+        env,
+        client,
+        _contract_id,
+        _admin,
+        _customer,
+        _merchant,
+        _usdc,
+        _xlm,
+        signer_one,
+        signer_two,
+        signer_three,
+        _treasury,
+    ) = setup_env();
+
+    let outsider = Address::generate(&env);
+    let new_signer = Address::generate(&env);
+
+    // Non-signer in quorum.
+    assert!(client
+        .try_rotate_emergency_signer(&outsider, &outsider, &signer_two, &signer_three, &new_signer)
+        .is_err());
+    // Duplicate quorum signers.
+    assert!(client
+        .try_rotate_emergency_signer(
+            &signer_one,
+            &signer_one,
+            &signer_one,
+            &signer_three,
+            &new_signer
+        )
+        .is_err());
+    // Old signer not in roster.
+    assert!(client
+        .try_rotate_emergency_signer(
+            &signer_one,
+            &signer_one,
+            &signer_two,
+            &outsider,
+            &new_signer
+        )
+        .is_err());
+    // New signer already in roster.
+    assert!(client
+        .try_rotate_emergency_signer(
+            &signer_one,
+            &signer_one,
+            &signer_two,
+            &signer_three,
+            &signer_one
+        )
+        .is_err());
+    // Same old and new signer.
+    assert!(client
+        .try_rotate_emergency_signer(
+            &signer_one,
+            &signer_one,
+            &signer_two,
+            &signer_three,
+            &signer_three
+        )
+        .is_err());
+
+    // Roster unchanged.
+    let roster = client.get_emergency_signers();
+    assert_eq!(roster.len(), 3);
+    assert!(roster.iter().any(|s| s == signer_three));
+}
+
+#[test]
+fn test_apply_upgrade_emits_applied_event_on_success() {
+    use soroban_sdk::{testutils::Events as _, Bytes, IntoVal, Val};
+
+    let (env, client, contract_id, admin, ..) = setup_env();
+    env.ledger().with_mut(|li| {
+        li.min_temp_entry_ttl = 300_000;
+        li.min_persistent_entry_ttl = 300_000;
+        li.max_entry_ttl = 300_000;
+    });
+    env.as_contract(&contract_id, || {
+        env.storage().instance().extend_ttl(200_000, 200_000);
+    });
+
+    // Minimal valid Soroban WASM with `contractenvmetav0` (interface v22.0) and
+    // `contractmetav0` custom sections.
+    const MINIMAL_SOROBAN_WASM: &[u8] = &[
+        // WASM header
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        // Custom section: contractenvmetav0 (1 + 17 + 12 = 30 bytes payload)
+        0x00, 0x1e, 0x11, b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'e', b'n', b'v', b'm',
+        b'e', b't', b'a', b'v', b'0', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00,
+        0x00, 0x00,
+        // Custom section: contractmetav0 (1 + 14 = 15 bytes payload)
+        0x00, 0x0f, 0x0e, b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'm', b'e', b't', b'a',
+        b'v', b'0',
+    ];
+    let wasm = Bytes::from_slice(&env, MINIMAL_SOROBAN_WASM);
+    let new_hash = env.deployer().upload_contract_wasm(wasm);
+
+    client.schedule_upgrade(&admin, &new_hash);
+    let (_pending_hash, apply_ledger) = client.get_pending_upgrade().unwrap();
+    env.ledger().set_sequence_number(apply_ledger);
+
+    client.apply_upgrade(&admin);
+
+    let events = env.events().all();
+    let expected_topics: soroban_sdk::Vec<Val> = (
+        String::from_str(&env, "ESCROW"),
+        String::from_str(&env, "upgrade_applied"),
+    )
+        .into_val(&env);
+    let has_applied = events.iter().any(|(_addr, topics, _data)| topics == expected_topics);
+    assert!(has_applied, "expected upgrade_applied event to be emitted");
+    let stored_version: u32 = env.as_contract(&contract_id, || {
+        env.storage().instance().get(&DataKey::Version).unwrap()
+    });
+    assert_eq!(stored_version, 2);
+}
+
+#[test]
+fn test_failed_upgrade_leaves_no_applied_event() {
+    use soroban_sdk::{testutils::Events as _, IntoVal, Val};
+
+    let (env, client, contract_id, admin, ..) = setup_env();
+    env.ledger().with_mut(|li| {
+        li.min_temp_entry_ttl = 300_000;
+        li.min_persistent_entry_ttl = 300_000;
+        li.max_entry_ttl = 300_000;
+    });
+    env.as_contract(&contract_id, || {
+        env.storage().instance().extend_ttl(200_000, 200_000);
+    });
+    let nonexistent_hash = BytesN::from_array(&env, &[0xAB; 32]);
+
+    client.schedule_upgrade(&admin, &nonexistent_hash);
+    let (_pending_hash, apply_ledger) = client.get_pending_upgrade().unwrap();
+    env.ledger().set_sequence_number(apply_ledger);
+
+    assert!(client.try_apply_upgrade(&admin).is_err());
+
+    let events = env.events().all();
+    let expected_topics: soroban_sdk::Vec<Val> = (
+        String::from_str(&env, "ESCROW"),
+        String::from_str(&env, "upgrade_applied"),
+    )
+        .into_val(&env);
+    let has_applied = events.iter().any(|(_addr, topics, _data)| topics == expected_topics);
+    assert!(!has_applied, "failed upgrade must not commit an upgrade_applied event");
+    assert_eq!(client.get_version(), 1);
+}

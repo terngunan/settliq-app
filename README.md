@@ -95,3 +95,9 @@ Grafana/Loki/Promtail configs under [`grafana/`](grafana/) and [`docker-compose.
 
 <!-- handsoff-issue-290 -->
 - #290: payment_escrow: dispute entry point accepts unbounded _reason string parameter
+
+<!-- handsoff-issue-430 -->
+- #430: escrow: Expose enough liability data for pre-drain reconciliation
+
+<!-- handsoff-issue-447 -->
+- #447: deploy: Verify build outputs before invoking network operations
