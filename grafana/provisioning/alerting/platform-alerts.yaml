@@ -130,7 +130,16 @@ groups:
               to: 0
             datasourceUid: Prometheus
             model:
-              expr: bull_queue_waiting{queue=~".+"} + bull_queue_active{queue=~".+"}
+              expr: |
+                (
+                  sum by (queue, environment) (bull_queue_waiting{queue=~".+"})
+                  or 0 * sum by (queue, environment) (bull_queue_active{queue=~".+"})
+                )
+                +
+                (
+                  sum by (queue, environment) (bull_queue_active{queue=~".+"})
+                  or 0 * sum by (queue, environment) (bull_queue_waiting{queue=~".+"})
+                )
               intervalMs: 1000
               maxDataPoints: 43200
           - refId: C
@@ -175,9 +184,8 @@ groups:
             datasourceUid: Prometheus
             model:
               expr: |
-                (hour() >= 8 and hour() < 22)
-                and
-                increase(payment_settled_total[1h]) == 0
+                (sum(increase(payment_settled_total[1h])) == bool 0)
+                * on() ((hour() >= bool 8) * (hour() < bool 22))
               intervalMs: 1000
               maxDataPoints: 43200
           - refId: C

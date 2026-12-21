@@ -21,7 +21,7 @@
 // If you prefer, replace with a fetch to your CDN.
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const method = request.method.toUpperCase();
 
@@ -53,6 +53,26 @@ export default {
 // ─── Proxy /api/v1/health/admin ───────────────────────────────────────────────
 async function proxyHealthAdmin(env, headOnly = false) {
   const apiOrigin = env.API_ORIGIN ?? 'https://api.settliq.xyz';
+  const parsedTtl = Number.parseInt(env.CACHE_TTL_SECONDS ?? '30', 10);
+  const cacheTtl = Number.isFinite(parsedTtl) && parsedTtl > 0 ? parsedTtl : 30;
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const isCacheable = request.method === 'GET';
+  const cacheKey = new Request(new URL('/api/status', request.url).toString(), {
+    method: 'GET',
+  });
+
+  if (isCacheable && cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const headers = new Headers(cached.headers);
+      headers.set('X-Cache', 'HIT');
+      return new Response(cached.body, {
+        status: cached.status,
+        statusText: cached.statusText,
+        headers,
+      });
+    }
+  }
 
   let upstreamRes;
   try {
@@ -63,7 +83,11 @@ async function proxyHealthAdmin(env, headOnly = false) {
       signal: AbortSignal.timeout(5000),
     });
   } catch (err) {
-    // Network-level failure or timeout — API is unreachable
+    // Network-level failure or timeout — API is unreachable.
+    // Never cache outage responses; clear any stale entry so recovery is immediate.
+    if (isCacheable && cache) {
+      await cache.delete(cacheKey);
+    }
     return jsonResponse(
       {
         status: 'down',

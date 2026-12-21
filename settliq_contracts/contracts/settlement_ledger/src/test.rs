@@ -2,10 +2,16 @@
 
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
-    vec, xdr::ToXdr, Address, BytesN, Env, String,
+    vec,
+    xdr::ToXdr,
+    Address, BytesN, Env, String,
 };
 
-use crate::{AdminTransferredEvent, SettlementLedgerContract, SettlementLedgerContractClient, SettlementVoidedEvent};
+use crate::{
+    AdminTransferredEvent, DataKey, SettlementAsset, SettlementLedgerContract,
+    SettlementLedgerContractClient, SettlementRecord, SettlementVoidedEvent, DEFAULT_ASSET_CODE,
+    DEFAULT_ASSET_DECIMALS, SCHEMA_VERSION_CANONICAL, SCHEMA_VERSION_EXPLICIT_ASSET,
+};
 
 fn pid(env: &Env, seed: u8) -> BytesN<32> {
     BytesN::from_array(env, &[seed; 32])
@@ -225,9 +231,16 @@ fn test_void_preserves_original_settlement() {
     let (env, admin, client) = setup();
     let merchant = Address::generate(&env);
     record(&client, &admin, &env, 7, &merchant, 1_000, 20);
-    client.void_settlement(&admin, &pid(&env, 7), &fiat_ref(&env, "operator correction"));
+    client.void_settlement(
+        &admin,
+        &pid(&env, 7),
+        &fiat_ref(&env, "operator correction"),
+    );
     assert_eq!(client.get_settlement(&pid(&env, 7)).amount, 1_000);
-    assert_eq!(client.get_void(&pid(&env, 7)).unwrap().reason, fiat_ref(&env, "operator correction"));
+    assert_eq!(
+        client.get_void(&pid(&env, 7)).unwrap().reason,
+        fiat_ref(&env, "operator correction")
+    );
 }
 
 #[test]
@@ -343,4 +356,151 @@ fn test_merchant_isolation() {
 
     assert_eq!(client.get_merchant_settlement_count(&m1), 2);
     assert_eq!(client.get_merchant_settlement_count(&m2), 1);
+}
+
+// ── settlement asset convention (issue #432) ─────────────────────────────────
+
+#[test]
+fn test_default_asset_convention() {
+    let (env, _admin, client) = setup();
+    let default_asset = client.get_default_asset();
+    assert_eq!(
+        default_asset.code,
+        String::from_str(&env, DEFAULT_ASSET_CODE)
+    );
+    assert_eq!(default_asset.decimals, DEFAULT_ASSET_DECIMALS);
+    assert_eq!(default_asset.code, String::from_str(&env, "USDC"));
+    assert_eq!(default_asset.decimals, 7);
+}
+
+#[test]
+fn test_legacy_record_remains_readable_with_canonical_asset() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+
+    // 1. Record via canonical v1 entrypoint (10.0000000 USDC = 100_000_000 stroops)
+    let id_v1 = pid(&env, 70);
+    client.record_settlement(
+        &admin,
+        &id_v1,
+        &merchant,
+        &100_000_000,
+        &1_000_000,
+        &99_000_000,
+        &1_700_000_000u64,
+        &fiat_ref(&env, "V1-CANONICAL"),
+    );
+
+    let asset = client.get_settlement_asset(&id_v1);
+    assert_eq!(
+        asset,
+        SettlementAsset {
+            code: String::from_str(&env, "USDC"),
+            decimals: 7,
+        }
+    );
+
+    let view = client.get_settlement_with_asset(&id_v1);
+    assert_eq!(view.schema_version, SCHEMA_VERSION_CANONICAL);
+    assert_eq!(view.asset, asset);
+    assert_eq!(view.record.amount, 100_000_000);
+    assert_eq!(view.record.fee, 1_000_000);
+    assert_eq!(view.record.net, 99_000_000);
+
+    // 2. Simulate a pre-existing stored v1 SettlementRecord without any SettlementAsset key
+    let legacy_id = pid(&env, 71);
+    let legacy_record = SettlementRecord {
+        payment_id: legacy_id.clone(),
+        merchant: merchant.clone(),
+        amount: 50_000_000,
+        fee: 500_000,
+        net: 49_500_000,
+        timestamp: 1_699_999_000u64,
+        fiat_ref: fiat_ref(&env, "LEGACY-STORED"),
+    };
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Settlement(legacy_id.clone()), &legacy_record);
+    });
+
+    let read_legacy = client.get_settlement(&legacy_id);
+    assert_eq!(read_legacy.amount, 50_000_000);
+    let legacy_view = client.get_settlement_with_asset(&legacy_id);
+    assert_eq!(legacy_view.schema_version, SCHEMA_VERSION_CANONICAL);
+    assert_eq!(legacy_view.asset.code, String::from_str(&env, "USDC"));
+    assert_eq!(legacy_view.asset.decimals, 7);
+    assert_eq!(legacy_view.record.net, 49_500_000);
+}
+
+#[test]
+fn test_record_settlement_with_explicit_asset() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    let id = pid(&env, 72);
+
+    client.record_settlement_with_asset(
+        &admin,
+        &id,
+        &merchant,
+        &250_000, // 2,500.00 USD in cents (2 decimals)
+        &5_000,
+        &245_000,
+        &1_700_000_000u64,
+        &fiat_ref(&env, "USD-WIRE-001"),
+        &String::from_str(&env, "USD"),
+        &2u32,
+    );
+
+    let view = client.get_settlement_with_asset(&id);
+    assert_eq!(view.schema_version, SCHEMA_VERSION_EXPLICIT_ASSET);
+    assert_eq!(view.asset.code, String::from_str(&env, "USD"));
+    assert_eq!(view.asset.decimals, 2);
+    assert_eq!(view.record.amount, 250_000);
+    assert_eq!(view.record.fee, 5_000);
+    assert_eq!(view.record.net, 245_000);
+
+    assert_eq!(client.get_settlement_asset(&id), view.asset);
+    assert_eq!(
+        client.get_settlement(&id).fiat_ref,
+        fiat_ref(&env, "USD-WIRE-001")
+    );
+}
+
+#[test]
+#[should_panic(expected = "asset_code must not be empty")]
+fn test_record_settlement_with_empty_asset_code_panics() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    client.record_settlement_with_asset(
+        &admin,
+        &pid(&env, 73),
+        &merchant,
+        &1_000,
+        &20,
+        &980,
+        &1_700_000_000u64,
+        &fiat_ref(&env, "REF-EMPTY-ASSET"),
+        &String::from_str(&env, ""),
+        &7u32,
+    );
+}
+
+#[test]
+#[should_panic(expected = "decimals exceeds maximum supported precision")]
+fn test_record_settlement_with_excessive_decimals_panics() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    client.record_settlement_with_asset(
+        &admin,
+        &pid(&env, 74),
+        &merchant,
+        &1_000,
+        &20,
+        &980,
+        &1_700_000_000u64,
+        &fiat_ref(&env, "REF-BAD-DECIMALS"),
+        &String::from_str(&env, "USDC"),
+        &19u32,
+    );
 }
