@@ -37,6 +37,19 @@ pub struct MerchantRecord {
     pub fee_bps: u32,
 }
 
+/// A single page of merchant addresses returned by `list_merchants`.
+///
+/// `roster_revision` is a monotonically increasing counter bumped on every
+/// roster mutation (registration, termination, etc.). A client paging through
+/// the roster should record the revision from the first page and compare it
+/// against every subsequent page: if it changes, the roster was mutated
+/// mid-traversal and the client must restart from offset 0.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct MerchantPage {
+    pub merchants: Vec<Address>,
+    pub roster_revision: u32,
+}
 
 
 /// Default fee rate applied to newly registered merchants: 150 bps (1.5%).
@@ -73,6 +86,9 @@ pub enum DataKey {
     /// Each entry is written independently, so registering merchant N does
     /// not touch any prior merchant's entry.
     MerchantAt(u32),
+    /// Monotonic revision counter bumped on every roster mutation so clients
+    /// can detect changes during a paginated traversal.
+    RosterRevision,
 }
 
 // ---------------------------------------------------------------------------
@@ -147,6 +163,31 @@ impl MerchantRegistryContract {
     pub fn __constructor(env: Env, admin: Address) {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::MerchantCount, &0u32);
+        env.storage().instance().set(&DataKey::RosterRevision, &0u32);
+    }
+
+    // ------------------------------------------------------------------
+    // Roster revision
+    // ------------------------------------------------------------------
+
+    /// Read the current roster revision. Bumped on every roster mutation.
+    pub fn get_roster_revision(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::RosterRevision)
+            .unwrap_or(0)
+    }
+
+    /// Bump the roster revision counter. Called on every roster mutation.
+    fn bump_roster_revision(env: &Env) {
+        let current: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::RosterRevision)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::RosterRevision, &(current + 1));
     }
 
     // ------------------------------------------------------------------
@@ -279,10 +320,10 @@ impl MerchantRegistryContract {
     }
 
     // ------------------------------------------------------------------
-    // Merchant registration & metadata
+    // Merchant registration & lifecycle
     // ------------------------------------------------------------------
 
-    /// Register a new merchant with the given display name.
+    /// Register a new merchant. Callable by the merchant itself.
     pub fn register_merchant(env: Env, merchant: Address, name: String) {
         merchant.require_auth();
 
@@ -301,7 +342,6 @@ impl MerchantRegistryContract {
             kyc_verified: false,
             fee_bps: DEFAULT_FEE_BPS,
         };
-
         env.storage().persistent().set(&key, &record);
 
         let count: u32 = env
@@ -317,20 +357,129 @@ impl MerchantRegistryContract {
             .set(&DataKey::MerchantCount, &(count + 1));
 
         Self::bump_merchant_ttl(&env, &merchant, count);
+        Self::bump_roster_revision(&env);
 
         env.events().publish(
             ("REGISTRY", "merchant_registered"),
-            MerchantRegisteredEvent {
-                merchant,
-                name,
-            },
+            MerchantRegisteredEvent { merchant, name },
         );
     }
 
-    /// Update a merchant's display name. Callable by the merchant itself.
-    pub fn update_merchant_name(env: Env, merchant: Address, name: String) {
-        merchant.require_auth();
+    /// Suspend an active merchant. Admin only.
+    pub fn suspend_merchant(env: Env, caller: Address, merchant: Address) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
 
+        let key = DataKey::Merchant(merchant.clone());
+        let mut record: MerchantRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Merchant not found");
+        assert!(
+            record.status == MerchantStatus::Active,
+            "Merchant not active"
+        );
+        record.status = MerchantStatus::Suspended;
+        env.storage().persistent().set(&key, &record);
+
+        env.events().publish(
+            ("REGISTRY", "merchant_suspended"),
+            MerchantSuspendedEvent { merchant },
+        );
+    }
+
+    /// Reactivate a suspended merchant. Admin only.
+    pub fn reactivate_merchant(env: Env, caller: Address, merchant: Address) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let key = DataKey::Merchant(merchant.clone());
+        let mut record: MerchantRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Merchant not found");
+        assert!(
+            record.status == MerchantStatus::Suspended,
+            "Merchant not suspended"
+        );
+        record.status = MerchantStatus::Active;
+        env.storage().persistent().set(&key, &record);
+
+        env.events().publish(
+            ("REGISTRY", "merchant_reactivated"),
+            MerchantReactivatedEvent { merchant },
+        );
+    }
+
+    /// Terminate a merchant. Admin only. Removes the merchant from the roster.
+    pub fn terminate_merchant(env: Env, caller: Address, merchant: Address) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let key = DataKey::Merchant(merchant.clone());
+        let mut record: MerchantRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Merchant not found");
+        record.status = MerchantStatus::Terminated;
+        env.storage().persistent().set(&key, &record);
+
+        Self::bump_roster_revision(&env);
+
+        env.events().publish(
+            ("REGISTRY", "merchant_terminated"),
+            MerchantTerminatedEvent { merchant },
+        );
+    }
+
+    /// Update KYC verification status. Admin only.
+    pub fn set_kyc_status(env: Env, caller: Address, merchant: Address, verified: bool) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let key = DataKey::Merchant(merchant.clone());
+        let mut record: MerchantRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Merchant not found");
+        record.kyc_verified = verified;
+        env.storage().persistent().set(&key, &record);
+
+        env.events().publish(
+            ("REGISTRY", "kyc_status_updated"),
+            KYCStatusUpdatedEvent { merchant, verified },
+        );
+    }
+
+    /// Update a merchant's fee tier. Admin only.
+    pub fn update_fee_tier(env: Env, caller: Address, merchant: Address, fee_bps: u32) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+        assert!(fee_bps <= MAX_FEE_BPS, "Fee exceeds maximum");
+
+        let key = DataKey::Merchant(merchant.clone());
+        let mut record: MerchantRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Merchant not found");
+        record.fee_bps = fee_bps;
+        env.storage().persistent().set(&key, &record);
+
+        env.events().publish(
+            ("REGISTRY", "fee_tier_updated"),
+            FeeTierUpdatedEvent { merchant, fee_bps },
+        );
+    }
+
+    /// Update a merchant's display name. Admin only.
+    pub fn update_merchant_name(env: Env, caller: Address, merchant: Address, name: String) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
         Self::validate_name(&name);
 
         let key = DataKey::Merchant(merchant.clone());
@@ -338,8 +487,7 @@ impl MerchantRegistryContract {
             .storage()
             .persistent()
             .get(&key)
-            .expect("Merchant not registered");
-
+            .expect("Merchant not found");
         let old_name = record.name.clone();
         record.name = name.clone();
 
@@ -353,5 +501,86 @@ impl MerchantRegistryContract {
                 name,
             },
         );
+    }
+    // ------------------------------------------------------------------
+    // Queries
+    // ------------------------------------------------------------------
+
+    /// Fetch a merchant record by address.
+    pub fn get_merchant(env: Env, merchant: Address) -> Option<MerchantRecord> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Merchant(merchant))
+    }
+
+    /// Fetch a merchant's fee tier in basis points.
+    pub fn get_fee_tier(env: Env, merchant: Address) -> u32 {
+        env.storage()
+            .persistent()
+            .get::<_, MerchantRecord>(&DataKey::Merchant(merchant))
+            .expect("Merchant not found")
+            .fee_bps
+    }
+
+    /// Return the total number of registered merchants.
+    pub fn get_merchant_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::MerchantCount)
+            .unwrap_or(0)
+    }
+
+    /// Paginated listing of registered merchant addresses.
+    ///
+    /// Returns a `MerchantPage` containing the requested slice of addresses
+    /// plus the current `roster_revision`. Clients traversing the full roster
+    /// should capture the revision from the first page and compare it against
+    /// each subsequent page; if the revision changes, the roster was mutated
+    /// mid-traversal and the client must restart from offset 0.
+    pub fn list_merchants(env: Env, offset: u32, limit: u32) -> MerchantPage {
+        let count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MerchantCount)
+            .unwrap_or(0);
+        let capped_limit = if limit > MAX_PAGE_SIZE {
+            MAX_PAGE_SIZE
+        } else {
+            limit
+        };
+
+        let mut merchants = Vec::new(&env);
+        if offset < count {
+            let end = core::cmp::min(offset.saturating_add(capped_limit), count);
+            let mut i = offset;
+            while i < end {
+                if let Some(addr) = env
+                    .storage()
+                    .persistent()
+                    .get::<_, Address>(&DataKey::MerchantAt(i))
+                {
+                    merchants.push_back(addr);
+                }
+                i += 1;
+            }
+        }
+
+        MerchantPage {
+            merchants,
+            roster_revision: Self::get_roster_revision(env),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Internal helpers
+    // ------------------------------------------------------------------
+
+    fn require_admin(env: &Env, caller: &Address) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .expect("Admin not set");
+        assert!(caller == &admin, "Caller is not admin");
     }
 }

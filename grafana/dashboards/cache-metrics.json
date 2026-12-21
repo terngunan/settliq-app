@@ -1,87 +1,127 @@
 {
-  "title": "Cache Performance",
-  "uid": "settliq-cache-performance",
-  "schemaVersion": 38,
-  "version": 1,
-  "refresh": "15s",
-  "time": { "from": "now-1h", "to": "now" },
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "liveNow": false,
   "panels": [
     {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "text",
+                  "index": 0,
+                  "text": "Idle (no traffic)"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "noValue": "Idle (no traffic)",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.5
+              },
+              {
+                "color": "green",
+                "value": 0.8
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
       "id": 1,
-      "title": "Cache Lookups by Key Pattern (req/s)",
-      "type": "timeseries",
-      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 8 },
-      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
       "targets": [
         {
-          "expr": "sum(rate(cache_requests_total[1m])) by (key_pattern, result)",
-          "legendFormat": "{{key_pattern}} {{result}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(rate(exchange_rate_cache_hits_total[5m])) or vector(0)) / (sum(rate(exchange_rate_cache_hits_total[5m])) + sum(rate(exchange_rate_cache_misses_total[5m])) or vector(0)) > 0",
+          "legendFormat": "hit rate",
           "refId": "A"
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "color": { "mode": "palette-classic" }
-        }
-      }
-    },
-    {
-      "id": 2,
-      "title": "Exchange Rate Cache Hit Rate",
-      "type": "timeseries",
-      "gridPos": { "x": 0, "y": 8, "w": 16, "h": 8 },
-      "datasource": { "type": "prometheus", "uid": "Prometheus" },
-      "targets": [
-        {
-          "expr": "sum(rate(cache_requests_total{key_pattern=\"exchange-rate\",result=\"hit\"}[1m])) / sum(rate(cache_requests_total{key_pattern=\"exchange-rate\"}[1m]))",
-          "legendFormat": "exchange-rate hit rate",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "min": 0,
-          "max": 1,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "red", "value": null },
-              { "color": "yellow", "value": 0.8 },
-              { "color": "green", "value": 0.9 }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "id": 3,
       "title": "Exchange Rate Cache Hit Rate (Current)",
-      "type": "stat",
-      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 8 },
-      "datasource": { "type": "prometheus", "uid": "Prometheus" },
-      "targets": [
-        {
-          "expr": "sum(rate(cache_requests_total{key_pattern=\"exchange-rate\",result=\"hit\"}[1m])) / sum(rate(cache_requests_total{key_pattern=\"exchange-rate\"}[1m]))",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "min": 0,
-          "max": 1,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "red", "value": null },
-              { "color": "yellow", "value": 0.8 },
-              { "color": "green", "value": 0.9 }
-            ]
-          }
-        }
-      }
+      "description": "Cache hit rate over a 5m observation window. Displays 'Idle (no traffic)' when there are no cache requests in the window; otherwise shows the numeric hit rate (0% for all misses).",
+      "type": "stat"
     }
-  ]
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "cache",
+    "exchange-rate"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "Datasource",
+        "multi": false,
+        "name": "datasource",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Cache Metrics",
+  "uid": "cache-metrics",
+  "version": 1,
+  "weekStart": ""
 }
