@@ -3,11 +3,15 @@
 #[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
+mod roster_tests;
 mod split_tests;
 
 use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env, Symbol, Vec};
 
 const BPS_DENOMINATOR: i128 = 10_000;
+
+/// Maximum number of tokens that can be allowed for fee distribution.
+pub const MAX_ALLOWED_TOKENS: u32 = 32;
 
 #[contracttype]
 #[derive(Clone)]
@@ -19,6 +23,8 @@ pub enum DataKey {
     Token,
     AllowedCaller,
     AllowedTokens,
+    /// Indexed eligibility flag for a token; absent on legacy rosters.
+    AllowedToken(Address),
 }
 
 #[contracttype]
@@ -68,6 +74,9 @@ impl FeeDistributorContract {
         let mut tokens: Vec<Address> = Vec::new(&env);
         tokens.push_back(fee_token);
         env.storage().instance().set(&DataKey::AllowedTokens, &tokens);
+        env.storage()
+            .instance()
+            .set(&DataKey::AllowedToken(token), &true);
     }
 
     pub fn distribute(env: Env, caller: Address, token: Address, amount: i128) {
@@ -76,12 +85,7 @@ impl FeeDistributorContract {
         assert!(caller == allowed_caller, "unauthorized caller");
         assert!(amount > 0, "amount must be positive");
 
-        let allowed_tokens: Vec<Address> = env
-            .storage()
-            .instance()
-            .get(&DataKey::AllowedTokens)
-            .unwrap_or(Vec::new(&env));
-        assert!(allowed_tokens.contains(&token), "token not allowed");
+        assert!(Self::is_allowed_token(&env, &token), "token not allowed");
 
         let treasury: Address = env.storage().instance().get(&DataKey::Treasury).unwrap();
         let lp_address: Address = env.storage().instance().get(&DataKey::LpAddress).unwrap();
@@ -120,19 +124,25 @@ impl FeeDistributorContract {
 
     pub fn add_allowed_token(env: Env, admin: Address, token: Address) {
         admin.require_auth();
-        let stored: Address = env.storage().instance().get(&Symbol::new(&env, "admin")).unwrap();
-        if stored != admin {
-            panic!("unauthorized");
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "unauthorized");
+        if Self::is_allowed_token(&env, &token) {
+            return;
         }
-        let mut tokens: soroban_sdk::Vec<Address> = env
+        let mut allowed: Vec<Address> = env
             .storage()
             .instance()
-            .get(&Symbol::new(&env, "allowed_tokens"))
-            .unwrap();
-        if !tokens.contains(&token) {
-            tokens.push_back(token);
-            env.storage().instance().set(&Symbol::new(&env, "allowed_tokens"), &tokens);
-        }
+            .get(&DataKey::AllowedTokens)
+            .unwrap_or(Vec::new(&env));
+        assert!(
+            allowed.len() < MAX_ALLOWED_TOKENS,
+            "allowed token limit reached"
+        );
+        allowed.push_back(token.clone());
+        env.storage().instance().set(&DataKey::AllowedTokens, &allowed);
+        env.storage()
+            .instance()
+            .set(&DataKey::AllowedToken(token), &true);
     }
 
     /// Remove a token from the allowlist.
@@ -215,6 +225,24 @@ impl FeeDistributorContract {
             .expect("split overflow");
         let treasury_amount = amount.checked_sub(lp_amount).expect("split underflow");
         (lp_amount, treasury_amount)
+    }
+
+    /// Checks token eligibility. Uses the O(1) indexed flag when present and
+    /// falls back to the bounded roster for state written before the index
+    /// existed. Once a token has an indexed flag, that flag wins.
+    fn is_allowed_token(env: &Env, token: &Address) -> bool {
+        if let Some(flag) = env
+            .storage()
+            .instance()
+            .get::<_, bool>(&DataKey::AllowedToken(token.clone()))
+        {
+            return flag;
+        }
+        env.storage()
+            .instance()
+            .get::<_, Vec<Address>>(&DataKey::AllowedTokens)
+            .map(|tokens| tokens.contains(token))
+            .unwrap_or(false)
     }
 }
 
