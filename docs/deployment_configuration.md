@@ -120,6 +120,15 @@ For local deploys, export the same variables (or run `wrangler login`) before
 `npx wrangler deploy`. Verify the config without deploying using
 `npx wrangler deploy --dry-run`.
 
+## Grafana cache hit-rate observation window
+
+The `Exchange Rate Cache Hit Rate (Current)` panel in
+`grafana/dashboards/cache-metrics.json` computes the hit rate over a **5-minute
+minimum observation window** (`rate(...[5m])`). When there are no cache requests
+in that window the panel renders an explicit `Idle (no traffic)` state instead
+of dividing zero by zero; when requests exist it shows the numeric hit rate
+(0% for all misses, up to 100% for a normal mixture).
+
 ## Related
 
 - [`escrow_upgrade_procedure.md`](escrow_upgrade_procedure.md) — upgrading
