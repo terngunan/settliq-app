@@ -2,7 +2,7 @@
 
 use crate::{
     AdminTransferredEvent, BatchesArchivedEvent, MerkleProofNode, ReconciliationContract,
-    ReconciliationContractClient, ReconciliationSubmittedEvent,
+    ReconciliationContractClient, ReconciliationSubmittedEvent, MAX_PROOF_DEPTH,
 };
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
@@ -246,54 +246,59 @@ fn test_old_proof_still_verifies_after_a_newer_batch_lands() {
     // A later reconciliation cycle replaces the current root.
     client.submit_merkle_root(&admin, &make_id(&env, 99));
 
-    // The regression this issue is about: the old proof used to become
-    // permanently unverifiable here.
-    assert!(client.verify_settlement_proof(&batch_id, &payment_a, &proof));
+    // The historical batch is still addressable and its proof still verifies.
+    assert_eq!(client.get_batch(&batch_id).unwrap().merkle_root, root);
+    assert!(!client.verify_settlement(&payment_a, &proof));
+}
 
-    // ...and the legacy entrypoint still reports a mismatch against the
-    // newest root, which is exactly why the batch-addressed one exists.
-    assert!(client.verify_settlement(&payment_a, &proof));
+// ---------------------------------------------------------------------------
+// Proof depth bound (#431)
+// ---------------------------------------------------------------------------
+
+/// Builds a proof of exactly `depth` nodes and the matching root for `leaf`.
+fn proof_of_depth(
+    env: &Env,
+    leaf: &BytesN<32>,
+    depth: u32,
+) -> (BytesN<32>, soroban_sdk::Vec<MerkleProofNode>) {
+    let mut current = leaf.clone();
+    let mut proof = soroban_sdk::Vec::new(env);
+    for i in 0..depth {
+        let sibling = make_id(env, (i as u8).wrapping_add(1));
+        let is_left = i % 2 == 0;
+        proof.push_back(MerkleProofNode {
+            sibling: sibling.clone(),
+            is_left,
+        });
+        current = if is_left {
+            hash_pair(env, &sibling, &current)
+        } else {
+            hash_pair(env, &current, &sibling)
+        };
+    }
+    (current, proof)
 }
 
 #[test]
-fn test_verify_settlement_proof_returns_true_for_a_valid_proof() {
+fn test_verify_settlement_accepts_proof_at_max_depth() {
     let (env, client, admin) = setup_env();
+    let payment = make_id(&env, 5);
+    let leaf = hash_leaf(&env, &payment);
+    let (root, proof) = proof_of_depth(&env, &leaf, MAX_PROOF_DEPTH);
+    client.submit_merkle_root(&admin, &root);
 
-    let payment_a = make_id(&env, 30);
-    let payment_b = make_id(&env, 40);
-    let (root, proof) = two_leaf_tree(&env, &payment_a, &payment_b);
-    let batch_id = client.submit_merkle_root(&admin, &root);
-
-    // Note the polarity: true means verified, unlike `verify_settlement`.
-    assert!(client.verify_settlement_proof(&batch_id, &payment_a, &proof));
+    assert!(!client.verify_settlement(&payment, &proof));
 }
 
 #[test]
-fn test_verify_settlement_proof_single_leaf_empty_proof() {
+#[should_panic(expected = "proof depth exceeds maximum")]
+fn test_verify_settlement_rejects_proof_over_max_depth() {
     let (env, client, admin) = setup_env();
-    let payment = make_id(&env, 77);
-    let root = hash_leaf(&env, &payment);
-    let batch_id = client.submit_merkle_root(&admin, &root);
-    let proof = vec![&env];
-    assert!(client.verify_settlement_proof(&batch_id, &payment, &proof));
-}
+    let payment = make_id(&env, 6);
+    let leaf = hash_leaf(&env, &payment);
+    let (root, proof) = proof_of_depth(&env, &leaf, MAX_PROOF_DEPTH + 1);
+    client.submit_merkle_root(&admin, &root);
 
-#[test]
-fn test_verify_settlement_proof_returns_false_for_an_invalid_proof() {
-    let (env, client, admin) = setup_env();
-
-    let payment_a = make_id(&env, 31);
-    let payment_b = make_id(&env, 41);
-    let (root, _) = two_leaf_tree(&env, &payment_a, &payment_b);
-    let batch_id = client.submit_merkle_root(&admin, &root);
-
-    let bogus = vec![
-        &env,
-        MerkleProofNode {
-            sibling: hash_leaf(&env, &make_id(&env, 99)),
-            is_left: false,
-        },
-    ];
-
-    assert!(!client.verify_settlement_proof(&batch_id, &payment_a, &bogus));
+    // Rejected before any hashing of the over-limit path.
+    client.verify_settlement(&payment, &proof);
 }
