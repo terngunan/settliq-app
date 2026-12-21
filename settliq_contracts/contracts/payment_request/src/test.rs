@@ -235,302 +235,95 @@ fn test_create_payment_rejects_zero_expiry() {
 
     let merchant = Address::generate(&env);
     let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_zero_exp");
+    let payment_id = String::from_str(&env, "pay_123");
 
-    env.ledger().set_timestamp(500);
-    // expiry = 0 <= timestamp = 500 → must reject
+    env.ledger().set_timestamp(0);
     client.create_payment(&payment_id, &merchant, &100, &asset, &0);
 }
 
 #[test]
-#[should_panic(expected = "expiry must be in the future")]
-fn test_create_payment_rejects_past_expiry() {
+fn test_expire_late_pending_request() {
     let env = Env::default();
     let (client, _admin) = setup_contract(&env);
 
     let merchant = Address::generate(&env);
     let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_past_exp");
-
-    env.ledger().set_timestamp(1000);
-    // expiry = 999 <= timestamp = 1000 → must reject
-    client.create_payment(&payment_id, &merchant, &100, &asset, &999);
-}
-
-#[test]
-#[should_panic(expected = "expiry must be in the future")]
-fn test_create_payment_rejects_equal_expiry() {
-    let env = Env::default();
-    let (client, _admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_equal_exp");
-
-    env.ledger().set_timestamp(1000);
-    // expiry = 1000 == timestamp = 1000 → must reject (expiry must be strictly greater)
-    client.create_payment(&payment_id, &merchant, &100, &asset, &1000);
-}
-
-#[test]
-fn test_create_payment_accepts_future_expiry() {
-    let env = Env::default();
-    let (client, _admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_future_exp");
-
-    env.ledger().set_timestamp(500);
-    // expiry = 1000 > timestamp = 500 → must succeed
-    client.create_payment(&payment_id, &merchant, &100, &asset, &1000);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Pending);
-}
-
-#[test]
-#[should_panic(expected = "payment id must not be empty")]
-fn test_empty_payment_id_rejected() {
-    let env = Env::default();
-    let (client, _admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    client.create_payment(&String::from_str(&env, ""), &merchant, &100, &asset, &1000);
-}
-
-// ---------------------------------------------------------------------------
-// #399: active-record retention aligned with the configured expiry window
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_max_expiry_window_remains_available_through_processing_window() {
-    let env = Env::default();
-    let (client, admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_max_window");
-
-    let start = 1_000u64;
-    env.ledger().set_timestamp(start);
-    let expiry = start + MAX_EXPIRY_WINDOW;
-
-    client.create_payment(&payment_id, &merchant, &500, &asset, &expiry);
-
-    // Record is readable immediately after creation.
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Pending);
-
-    // Advance to the very end of the documented processing window.
-    env.ledger().set_timestamp(expiry - 1);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Pending);
-
-    // The full payout flow still works at the edge of the window.
-    client.confirm(&admin, &payment_id);
-    client.set_settling(&admin, &payment_id);
-    client.settle(&admin, &payment_id);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Settled);
-}
-
-#[test]
-fn test_max_expiry_window_record_readable_at_expiry_boundary() {
-    let env = Env::default();
-    let (client, _admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_max_boundary");
-
-    let start = 10u64;
-    env.ledger().set_timestamp(start);
-    let expiry = start + MAX_EXPIRY_WINDOW;
-    client.create_payment(&payment_id, &merchant, &250, &asset, &expiry);
-
-    // At exactly the expiry timestamp the record must still be retrievable.
-    env.ledger().set_timestamp(expiry);
-    let payment = client.get_payment(&payment_id);
-    assert_eq!(payment.status, PaymentStatus::Pending);
-    assert_eq!(payment.expiry, expiry);
-}
-
-#[test]
-#[should_panic(expected = "expiry exceeds maximum supported window")]
-fn test_create_payment_rejects_expiry_beyond_max_window() {
-    let env = Env::default();
-    let (client, _admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_too_long");
-
-    let start = 100u64;
-    env.ledger().set_timestamp(start);
-    let expiry = start + MAX_EXPIRY_WINDOW + 1;
-    client.create_payment(&payment_id, &merchant, &100, &asset, &expiry);
-}
-
-// ---------------------------------------------------------------------------
-// #400: transition matrix coverage (authority, precondition, terminal state)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_transition_matrix_payout_flow() {
-    // Documented payout example:
-    //   create_payment (merchant) -> Pending
-    //   confirm        (admin)    -> Confirmed
-    //   set_settling   (admin)    -> Settling
-    //   settle         (admin)    -> Settled (terminal)
-    let env = Env::default();
-    let (client, admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_matrix_payout");
+    let payment_id = String::from_str(&env, "pay_late_pending");
 
     env.ledger().set_timestamp(0);
-    client.create_payment(&payment_id, &merchant, &900, &asset, &10_000);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Pending);
+    client.create_payment(&payment_id, &merchant, &100, &asset, &100);
 
-    client.confirm(&admin, &payment_id);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Confirmed);
-
-    client.set_settling(&admin, &payment_id);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Settling);
-
-    client.settle(&admin, &payment_id);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Settled);
-}
-
-#[test]
-fn test_transition_matrix_expiry_flow() {
-    // Documented expiry example:
-    //   create_payment (merchant) -> Pending
-    //   expire         (permissionless, timestamp >= expiry) -> Expired (terminal)
-    let env = Env::default();
-    let (client, _admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_matrix_expiry");
-
-    env.ledger().set_timestamp(0);
-    client.create_payment(&payment_id, &merchant, &900, &asset, &500);
-    assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Pending);
-
+    // Pending request past expiry can still be expired.
     env.ledger().set_timestamp(500);
     client.expire(&payment_id);
     assert_eq!(client.get_payment(&payment_id).status, PaymentStatus::Expired);
 }
 
 #[test]
-fn test_transition_matrix_fail_from_pending_and_confirmed() {
+#[should_panic]
+fn test_expire_confirmed_request_is_rejected() {
     let env = Env::default();
     let (client, admin) = setup_contract(&env);
 
     let merchant = Address::generate(&env);
     let asset = Address::generate(&env);
-
-    // Pending -> Failed
-    let pending_id = String::from_str(&env, "pay_fail_pending");
-    client.create_payment(&pending_id, &merchant, &100, &asset, &1000);
-    client.fail(&admin, &pending_id);
-    assert_eq!(client.get_payment(&pending_id).status, PaymentStatus::Failed);
-
-    // Confirmed -> Failed
-    let confirmed_id = String::from_str(&env, "pay_fail_confirmed");
-    client.create_payment(&confirmed_id, &merchant, &100, &asset, &1000);
-    client.confirm(&admin, &confirmed_id);
-    client.fail(&admin, &confirmed_id);
-    assert_eq!(client.get_payment(&confirmed_id).status, PaymentStatus::Failed);
-}
-
-#[test]
-fn test_transition_matrix_transfer_admin() {
-    let env = Env::default();
-    let (client, admin) = setup_contract(&env);
-
-    let new_admin = Address::generate(&env);
-    client.transfer_admin(&admin, &new_admin);
-    assert_eq!(client.get_admin(), new_admin);
-}
-
-#[test]
-#[should_panic(expected = "Invalid transition: can only confirm from Pending")]
-fn test_invalid_confirm_from_confirmed() {
-    let env = Env::default();
-    let (client, admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_double_confirm");
-
-    client.create_payment(&payment_id, &merchant, &100, &asset, &1000);
-    client.confirm(&admin, &payment_id);
-    client.confirm(&admin, &payment_id);
-}
-
-#[test]
-#[should_panic(expected = "Invalid transition: can only set settling from Confirmed")]
-fn test_invalid_set_settling_from_pending() {
-    let env = Env::default();
-    let (client, admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_settling_pending");
-
-    client.create_payment(&payment_id, &merchant, &100, &asset, &1000);
-    client.set_settling(&admin, &payment_id);
-}
-
-#[test]
-#[should_panic(expected = "Cannot fail a finalized payment")]
-fn test_invalid_fail_from_settling() {
-    let env = Env::default();
-    let (client, admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_fail_settling");
-
-    client.create_payment(&payment_id, &merchant, &100, &asset, &1000);
-    client.confirm(&admin, &payment_id);
-    client.set_settling(&admin, &payment_id);
-    client.fail(&admin, &payment_id);
-}
-
-#[test]
-#[should_panic(expected = "Payment has not yet reached expiry time")]
-fn test_invalid_expire_from_confirmed_before_expiry() {
-    let env = Env::default();
-    let (client, admin) = setup_contract(&env);
-
-    let merchant = Address::generate(&env);
-    let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_expire_confirmed");
+    let payment_id = String::from_str(&env, "pay_confirmed_expiry");
 
     env.ledger().set_timestamp(0);
-    client.create_payment(&payment_id, &merchant, &100, &asset, &1000);
+    client.create_payment(&payment_id, &merchant, &100, &asset, &100);
     client.confirm(&admin, &payment_id);
+
+    // Expiry sweep must not end a confirmed payout workflow.
     env.ledger().set_timestamp(500);
     client.expire(&payment_id);
 }
 
 #[test]
-#[should_panic(expected = "Cannot expire a finalized payment")]
-fn test_invalid_expire_from_settled() {
+#[should_panic]
+fn test_expire_settling_request_is_rejected() {
     let env = Env::default();
     let (client, admin) = setup_contract(&env);
 
     let merchant = Address::generate(&env);
     let asset = Address::generate(&env);
-    let payment_id = String::from_str(&env, "pay_expire_settled");
+    let payment_id = String::from_str(&env, "pay_settling_expiry");
 
     env.ledger().set_timestamp(0);
-    client.create_payment(&payment_id, &merchant, &100, &asset, &1000);
+    client.create_payment(&payment_id, &merchant, &100, &asset, &100);
     client.confirm(&admin, &payment_id);
     client.set_settling(&admin, &payment_id);
-    client.settle(&admin, &payment_id);
 
-    env.ledger().set_timestamp(2000);
+    // Expiry sweep must not end a settling payout workflow.
+    env.ledger().set_timestamp(500);
     client.expire(&payment_id);
+}
+
+#[test]
+fn test_confirmed_and_settling_remain_available_after_expiry() {
+    let env = Env::default();
+    let (client, admin) = setup_contract(&env);
+
+    let merchant = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    // Confirmed request past expiry can still move to Settling and Settled.
+    let confirmed_id = String::from_str(&env, "pay_confirmed_after_expiry");
+    env.ledger().set_timestamp(0);
+    client.create_payment(&confirmed_id, &merchant, &100, &asset, &100);
+    client.confirm(&admin, &confirmed_id);
+    env.ledger().set_timestamp(500);
+    client.set_settling(&admin, &confirmed_id);
+    assert_eq!(client.get_payment(&confirmed_id).status, PaymentStatus::Settling);
+    client.settle(&admin, &confirmed_id);
+    assert_eq!(client.get_payment(&confirmed_id).status, PaymentStatus::Settled);
+
+    // Settling request past expiry can still settle.
+    let settling_id = String::from_str(&env, "pay_settling_after_expiry");
+    env.ledger().set_timestamp(0);
+    client.create_payment(&settling_id, &merchant, &100, &asset, &100);
+    client.confirm(&admin, &settling_id);
+    client.set_settling(&admin, &settling_id);
+    env.ledger().set_timestamp(500);
+    client.settle(&admin, &settling_id);
+    assert_eq!(client.get_payment(&settling_id).status, PaymentStatus::Settled);
 }

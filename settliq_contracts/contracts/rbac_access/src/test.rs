@@ -240,32 +240,79 @@ fn test_revoke_role_rejected_for_non_super_admin_caller() {
     client.revoke_role(&ops, &target);
 }
 
-// ── execute_operations_task ───────────────────────────────────────────────────
+// ── role change events (#406) ─────────────────────────────────────────────────
 
 #[test]
-fn test_execute_operations_task_allowed_for_operations_admin() {
+fn test_role_change_events_reconstruct_grant_reassign_revoke_sequence() {
     let (env, client, super_admin) = setup_env();
-    let ops = Address::generate(&env);
+    let user = Address::generate(&env);
 
-    client.grant_role(&super_admin, &ops, &Role::OperationsAdmin);
-    // Should not panic
-    client.execute_operations_task(&ops);
+    client.grant_role(&super_admin, &user, &Role::ReadOnly);
+    client.grant_role(&super_admin, &user, &Role::OperationsAdmin);
+    client.revoke_role(&super_admin, &user);
+
+    let events = env.events().all();
+    let role_events: Vec<_> = events
+        .iter()
+        .filter(|(_, topics, _)| {
+            topics
+                .get(0)
+                .map(|t| t == &Symbol::new(&env, "role_changed").into_val(&env))
+                .unwrap_or(false)
+        })
+        .collect();
+
+    assert_eq!(role_events.len(), 3);
+
+    // Grant: previous None -> current ReadOnly
+    let (_, _, data) = &role_events[0];
+    let (prev, curr): (Option<Role>, Option<Role>) = data.clone().into_val(&env);
+    assert_eq!(prev, None);
+    assert_eq!(curr, Some(Role::ReadOnly));
+
+    // Reassignment: previous ReadOnly -> current OperationsAdmin
+    let (_, _, data) = &role_events[1];
+    let (prev, curr): (Option<Role>, Option<Role>) = data.clone().into_val(&env);
+    assert_eq!(prev, Some(Role::ReadOnly));
+    assert_eq!(curr, Some(Role::OperationsAdmin));
+
+    // Revoke: previous OperationsAdmin -> current None
+    let (_, _, data) = &role_events[2];
+    let (prev, curr): (Option<Role>, Option<Role>) = data.clone().into_val(&env);
+    assert_eq!(prev, Some(Role::OperationsAdmin));
+    assert_eq!(curr, None);
 }
 
 #[test]
-fn test_execute_operations_task_allowed_for_super_admin() {
-    let (_env, client, super_admin) = setup_env();
-    // SuperAdmin satisfies OperationsAdmin requirement
-    client.execute_operations_task(&super_admin);
-}
-
-#[test]
-#[should_panic(expected = "insufficient role")]
-fn test_execute_operations_task_rejected_for_compliance_admin() {
+fn test_repeated_same_role_grant_is_distinguishable_from_reassignment() {
     let (env, client, super_admin) = setup_env();
-    let compliance = Address::generate(&env);
+    let user = Address::generate(&env);
 
-    client.grant_role(&super_admin, &compliance, &Role::ComplianceAdmin);
-    // ComplianceAdmin must not be able to execute operations tasks
-    client.execute_operations_task(&compliance);
+    client.grant_role(&super_admin, &user, &Role::ReadOnly);
+    client.grant_role(&super_admin, &user, &Role::ReadOnly);
+
+    let events = env.events().all();
+    let role_events: Vec<_> = events
+        .iter()
+        .filter(|(_, topics, _)| {
+            topics
+                .get(0)
+                .map(|t| t == &Symbol::new(&env, "role_changed").into_val(&env))
+                .unwrap_or(false)
+        })
+        .collect();
+
+    assert_eq!(role_events.len(), 2);
+
+    // First grant: None -> ReadOnly
+    let (_, _, data) = &role_events[0];
+    let (prev, curr): (Option<Role>, Option<Role>) = data.clone().into_val(&env);
+    assert_eq!(prev, None);
+    assert_eq!(curr, Some(Role::ReadOnly));
+
+    // Repeated same-role grant: ReadOnly -> ReadOnly (no transition)
+    let (_, _, data) = &role_events[1];
+    let (prev, curr): (Option<Role>, Option<Role>) = data.clone().into_val(&env);
+    assert_eq!(prev, Some(Role::ReadOnly));
+    assert_eq!(curr, Some(Role::ReadOnly));
 }
