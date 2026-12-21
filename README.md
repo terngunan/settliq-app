@@ -98,3 +98,9 @@ Grafana/Loki/Promtail configs under [`grafana/`](grafana/) and [`docker-compose.
 
 <!-- handsoff-issue-393 -->
 - #393: escrow: Distinguish partial release from final release in event consumers
+
+<!-- handsoff-issue-430 -->
+- #430: escrow: Expose enough liability data for pre-drain reconciliation
+
+<!-- handsoff-issue-447 -->
+- #447: deploy: Verify build outputs before invoking network operations

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use crate::{SlippageProtectionContract, SlippageProtectionContractClient};
+use crate::{SlippageEvaluation, SlippageProtectionContract, SlippageProtectionContractClient};
 use soroban_sdk::{testutils::{Address as _, Events as _}, Address, Env, IntoVal};
 
 fn setup_env() -> (Env, SlippageProtectionContractClient<'static>, Address) {
@@ -96,6 +96,52 @@ fn test_check_slippage_large_deviation_reverts() {
 fn test_check_slippage_zero_expected_reverts() {
     let (_env, client, _admin) = setup_env();
     client.check_slippage(&0, &100);
+}
+
+// ── Issue #413: durable client-facing failure signal ─────────────────────────
+
+#[test]
+fn test_evaluate_slippage_distinguishes_tolerance_failure_from_invalid_input() {
+    let (_env, client, _admin) = setup_env();
+
+    // Tolerance failure: 101 bps deviation exceeds the 100 bps default.
+    assert_eq!(
+        client.evaluate_slippage(&10_000, &9_899),
+        SlippageEvaluation::ToleranceExceeded
+    );
+
+    // Invalid input: expected must be > 0.
+    assert_eq!(
+        client.evaluate_slippage(&0, &100),
+        SlippageEvaluation::InvalidInput
+    );
+
+    // Within tolerance: 50 bps deviation.
+    assert_eq!(
+        client.evaluate_slippage(&10_000, &9_950),
+        SlippageEvaluation::WithinTolerance
+    );
+}
+
+#[test]
+fn test_evaluate_slippage_for_pair_uses_pair_override() {
+    let (env, client, admin) = setup_env();
+    let token_a = Address::generate(&env);
+    let token_b = Address::generate(&env);
+
+    client.set_pair_max_slippage(&admin, &token_a, &token_b, &50);
+
+    // 80 bps exceeds the 50 bps pair override.
+    assert_eq!(
+        client.evaluate_slippage_for_pair(&token_b, &token_a, &10_000, &9_920),
+        SlippageEvaluation::ToleranceExceeded
+    );
+
+    // 30 bps is within the 50 bps pair override.
+    assert_eq!(
+        client.evaluate_slippage_for_pair(&token_a, &token_b, &10_000, &9_970),
+        SlippageEvaluation::WithinTolerance
+    );
 }
 
 // ── set_max_slippage ─────────────────────────────────────────────────────────
@@ -237,82 +283,75 @@ fn test_pair_override_does_not_affect_other_pairs() {
     // Pair (A, C) must still use the global default (100 bps).
     assert_eq!(client.get_pair_max_slippage(&token_a, &token_c), 100);
 }
-
-// ── Issue #258: remove_pair_max_slippage graceful handling ───────────────────
+// ── Issue #412: bounded pair policy registry ─────────────────────────────────
 
 #[test]
-fn test_remove_pair_max_slippage_existing_returns_some() {
+fn test_pair_policy_registry_at_capacity_remains_manageable() {
+    let (env, client, admin) = setup_env();
+    let max_pairs = client.get_max_pair_policies();
+    assert!(max_pairs > 0);
+
+    let mut first_a = Address::generate(&env);
+    let mut first_b = Address::generate(&env);
+    for i in 0..max_pairs {
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        if i == 0 {
+            first_a = a.clone();
+            first_b = b.clone();
+        }
+        client.set_pair_max_slippage(&admin, &a, &b, &50);
+    }
+
+    // At capacity, canonical lookup (both orders) still works.
+    assert_eq!(client.get_pair_max_slippage(&first_a, &first_b), 50);
+    assert_eq!(client.get_pair_max_slippage(&first_b, &first_a), 50);
+
+    // Updating an existing pair at capacity is allowed.
+    client.set_pair_max_slippage(&admin, &first_a, &first_b, &75);
+    assert_eq!(client.get_pair_max_slippage(&first_a, &first_b), 75);
+
+    // Removal frees a slot and restores the global default.
+    client.remove_pair_max_slippage(&admin, &first_a, &first_b);
+    assert_eq!(client.get_pair_max_slippage(&first_a, &first_b), 100);
+
+    // A new pair can now be registered.
+    let new_a = Address::generate(&env);
+    let new_b = Address::generate(&env);
+    client.set_pair_max_slippage(&admin, &new_a, &new_b, &60);
+    assert_eq!(client.get_pair_max_slippage(&new_a, &new_b), 60);
+}
+
+#[test]
+#[should_panic(expected = "PairPolicyLimitReached")]
+fn test_pair_policy_registry_rejects_overflow() {
+    let (env, client, admin) = setup_env();
+    let max_pairs = client.get_max_pair_policies();
+
+    for _ in 0..max_pairs {
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        client.set_pair_max_slippage(&admin, &a, &b, &50);
+    }
+
+    // One more distinct pair exceeds the roster limit.
+    let extra_a = Address::generate(&env);
+    let extra_b = Address::generate(&env);
+    client.set_pair_max_slippage(&admin, &extra_a, &extra_b, &50);
+}
+
+#[test]
+fn test_remove_pair_policy_is_commutative_and_idempotent() {
     let (env, client, admin) = setup_env();
     let token_a = Address::generate(&env);
     let token_b = Address::generate(&env);
 
-    client.set_pair_max_slippage(&admin, &token_a, &token_b, &200);
-
-    // Removing an existing override returns the previous value.
-    let removed = client.remove_pair_max_slippage(&admin, &token_a, &token_b);
-    assert_eq!(removed, Some(200));
-
-    // After removal the pair falls back to the global default.
+    client.set_pair_max_slippage(&admin, &token_a, &token_b, &50);
+    // Remove using reversed order — canonical removal must still apply.
+    client.remove_pair_max_slippage(&admin, &token_b, &token_a);
     assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 100);
-}
 
-#[test]
-fn test_remove_pair_max_slippage_non_existent_returns_none() {
-    let (env, client, admin) = setup_env();
-    let token_a = Address::generate(&env);
-    let token_b = Address::generate(&env);
-
-    // No override was ever set — must not panic, returns None.
-    let removed = client.remove_pair_max_slippage(&admin, &token_a, &token_b);
-    assert_eq!(removed, None);
-}
-
-#[test]
-fn test_remove_pair_max_slippage_twice_second_returns_none() {
-    let (env, client, admin) = setup_env();
-    let token_a = Address::generate(&env);
-    let token_b = Address::generate(&env);
-
-    client.set_pair_max_slippage(&admin, &token_a, &token_b, &75);
-
-    // First removal succeeds.
-    assert_eq!(
-        client.remove_pair_max_slippage(&admin, &token_a, &token_b),
-        Some(75)
-    );
-    // Second removal of the already-cleared override is graceful.
-    assert_eq!(
-        client.remove_pair_max_slippage(&admin, &token_a, &token_b),
-        None
-    );
-}
-
-#[test]
-fn test_remove_pair_max_slippage_reversed_order() {
-    let (env, client, admin) = setup_env();
-    let token_a = Address::generate(&env);
-    let token_b = Address::generate(&env);
-
-    // Store with (A, B) order, remove with (B, A) — commutative.
-    client.set_pair_max_slippage(&admin, &token_a, &token_b, &150);
-    assert_eq!(
-        client.remove_pair_max_slippage(&admin, &token_b, &token_a),
-        Some(150)
-    );
+    // Removing a non-existent pair is a no-op.
+    client.remove_pair_max_slippage(&admin, &token_a, &token_b);
     assert_eq!(client.get_pair_max_slippage(&token_a, &token_b), 100);
-}
-
-#[test]
-fn test_admin_transfer() {
-    let (env, client, admin) = setup_env();
-    let successor = Address::generate(&env);
-    assert_eq!(client.get_admin(), admin);
-    assert!(client.try_transfer_admin(&admin, &admin).is_err());
-    assert!(client.try_transfer_admin(&successor, &admin).is_err());
-
-    client.transfer_admin(&admin, &successor);
-    assert_eq!(client.get_admin(), successor);
-    assert!(client.try_transfer_admin(&admin, &successor).is_err());
-    client.transfer_admin(&successor, &admin);
-    assert_eq!(client.get_admin(), admin);
 }

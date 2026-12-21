@@ -150,6 +150,26 @@
       margin-bottom: 2rem;
     }
 
+    .meta-times {
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+
+    .stale-badge {
+      display: inline-block;
+      margin-left: 0.4rem;
+      padding: 0.05rem 0.4rem;
+      border-radius: 4px;
+      font-size: 0.6875rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: rgba(245,158,11,0.15);
+      color: var(--yellow);
+      border: 1px solid rgba(245,158,11,0.4);
+    }
+
     .refresh-btn {
       background: none;
       border: 1px solid var(--border);
@@ -214,7 +234,7 @@
 <body>
   <div class="container">
     <header>
-      <div class="logo">Sett<span>liq</span> Status</div>
+      <h1 class="logo">Sett<span>liq</span> Status</h1>
       <div id="overall-badge" class="overall-badge loading">
         <span class="dot pulse"></span>
         <span id="overall-text">Checking…</span>
@@ -226,7 +246,7 @@
       <p id="incident-text"></p>
     </div>
 
-    <p class="section-title">Components</p>
+    <h2 class="section-title">Components</h2>
 
     <div class="components-card" id="components-card">
       <!-- Skeleton rows while loading -->
@@ -253,7 +273,10 @@
     </div>
 
     <div class="meta-row">
-      <span id="last-updated">Last checked: —</span>
+      <div class="meta-times">
+        <span id="last-updated">Last checked: —</span>
+        <span id="upstream-observed">Upstream observed: —</span>
+      </div>
       <button class="refresh-btn" onclick="fetchStatus()">↻ Refresh</button>
     </div>
 
@@ -275,9 +298,159 @@
     // environment (via the worker proxy) instead of production.
     const API_BASE = window.__API_BASE__ || '/api/status';
     const POLL_INTERVAL_MS = 60_000;
+    // Upstream observations older than this are marked stale in the UI.
+    const FRESHNESS_THRESHOLD_MS = 5 * 60_000;
 
-    // ─── Component display config ──────────────────────────────────────────────
+    // ─── Component display configuration ───────────────────────────────────────
     const COMPONENT_META = {
-      database:   { label: 'Database',         
+      api:        { label: 'API',              description: 'REST & GraphQL endpoints' },
+      database:   { label: 'Database',         description: 'Primary data store' },
+      redis:      { label: 'Cache',            description: 'Redis cache layer' },
+      worker:     { label: 'Background Worker',description: 'Async job processing' },
+      rpc:        { label: 'RPC Provider',      description: 'Blockchain RPC connectivity' },
+    };
 
-/* … truncated 5301 chars — edit only what you need near the top … */
+    const STATUS_LABELS = {
+      ok:       'Operational',
+      degraded: 'Degraded',
+      down:     'Outage',
+      unknown:  'Unknown',
+    };
+
+    // ─── DOM helpers ───────────────────────────────────────────────────────────
+    const $ = (id) => document.getElementById(id);
+
+    function setOverall(state, text) {
+      const badge = $('overall-badge');
+      badge.className = 'overall-badge ' + state;
+      $('overall-text').textContent = text;
+    }
+
+    function showIncident(message) {
+      const banner = $('incident-banner');
+      if (message) {
+        $('incident-text').textContent = message;
+        banner.classList.add('visible');
+      } else {
+        banner.classList.remove('visible');
+      }
+    }
+
+    function renderComponents(components) {
+      const card = $('components-card');
+      card.innerHTML = '';
+
+      const entries = Object.entries(components || {});
+      if (entries.length === 0) {
+        const row = document.createElement('div');
+        row.className = 'component-row';
+        row.innerHTML = '<div class="component-name">No components reported</div>';
+        card.appendChild(row);
+        return;
+      }
+
+      for (const [key, raw] of entries) {
+        const meta = COMPONENT_META[key] || { label: key, description: '' };
+        const status = normalizeStatus(raw);
+
+        const row = document.createElement('div');
+        row.className = 'component-row';
+
+        const left = document.createElement('div');
+        const name = document.createElement('div');
+        name.className = 'component-name';
+        name.textContent = meta.label;
+        left.appendChild(name);
+        if (meta.description) {
+          const desc = document.createElement('div');
+          desc.className = 'component-meta';
+          desc.textContent = meta.description;
+          left.appendChild(desc);
+        }
+
+        const right = document.createElement('div');
+        right.className = 'component-status status-' + status;
+        const indicator = document.createElement('span');
+        indicator.className = 'status-indicator ' + status;
+        const label = document.createElement('span');
+        label.textContent = STATUS_LABELS[status] || STATUS_LABELS.unknown;
+        right.appendChild(indicator);
+        right.appendChild(label);
+
+        row.appendChild(left);
+        row.appendChild(right);
+        card.appendChild(row);
+      }
+    }
+
+    function normalizeStatus(raw) {
+      if (raw && typeof raw === 'object') {
+        raw = raw.status || raw.state;
+      }
+      const value = String(raw || '').toLowerCase();
+      if (value === 'ok' || value === 'healthy' || value === 'up' || value === 'operational') return 'ok';
+      if (value === 'degraded' || value === 'warn' || value === 'warning') return 'degraded';
+      if (value === 'down' || value === 'error' || value === 'unhealthy' || value === 'outage') return 'down';
+      return 'unknown';
+    }
+
+    function computeOverall(components) {
+      const statuses = Object.values(components || {}).map(normalizeStatus);
+      if (statuses.length === 0) return 'unknown';
+      if (statuses.includes('down')) return 'down';
+      if (statuses.includes('degraded')) return 'degraded';
+      if (statuses.every((s) => s === 'ok')) return 'ok';
+      return 'unknown';
+    }
+
+    function renderFailure(message) {
+      setOverall('down', 'Status unavailable');
+      showIncident(message || 'Unable to reach the status endpoint. Please try again.');
+      renderComponents({});
+      $('last-updated').textContent = 'Last checked: ' + new Date().toLocaleTimeString();
+    }
+
+    // ─── Fetch & render ────────────────────────────────────────────────────────
+    async function fetchStatus() {
+      try {
+        const response = await fetch(API_BASE, {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+
+        if (!response.ok) {
+          throw new Error('Status endpoint returned HTTP ' + response.status);
+        }
+
+        const data = await response.json();
+        const components = data.components || data.services || {};
+        const overall = normalizeStatus(data.status || computeOverall(components));
+
+        renderComponents(components);
+
+        if (overall === 'ok') {
+          setOverall('healthy', 'All systems operational');
+          showIncident(null);
+        } else if (overall === 'degraded') {
+          setOverall('degraded', 'Degraded performance');
+          showIncident(data.message || 'Some components are experiencing degraded performance.');
+        } else if (overall === 'down') {
+          setOverall('down', 'Major outage');
+          showIncident(data.message || 'One or more components are down.');
+        } else {
+          setOverall('loading', 'Status unknown');
+          showIncident(data.message || null);
+        }
+
+        $('last-updated').textContent = 'Last checked: ' + new Date().toLocaleTimeString();
+      } catch (err) {
+        renderFailure(err && err.message ? err.message : null);
+      }
+    }
+
+    // ─── Boot ──────────────────────────────────────────────────────────────────
+    fetchStatus();
+    setInterval(fetchStatus, POLL_INTERVAL_MS);
+  </script>
+</body>
+</html>

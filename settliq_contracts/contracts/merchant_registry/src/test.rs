@@ -244,8 +244,8 @@ fn test_merchants_listing_excludes_terminated_merchants() {
 
     client.terminate_merchant(&admin, &merchant_b);
 
-    let listed = client.merchants(&0, &10);
-    assert_eq!(listed.len(), 2);
+    let page = client.list_merchants(&0, &10);
+    assert_eq!(page.merchants.len(), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -296,4 +296,73 @@ fn test_expired_proposal_leaves_admin_unchanged() {
     }));
     assert!(result.is_err());
     assert_eq!(client.get_admin(), admin);
+}
+
+// ---------------------------------------------------------------------------
+// roster revision / pagination change detection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_roster_revision_bumps_on_membership_mutations() {
+    let (env, client, admin) = setup();
+    let merchant_a = Address::generate(&env);
+    let merchant_b = Address::generate(&env);
+
+    let rev0 = client.roster_revision();
+
+    client.register_merchant(&admin, &merchant_a, &sample_name(&env));
+    let rev1 = client.roster_revision();
+    assert!(rev1 > rev0);
+
+    client.register_merchant(&admin, &merchant_b, &sample_name(&env));
+    let rev2 = client.roster_revision();
+    assert!(rev2 > rev1);
+
+    client.terminate_merchant(&admin, &merchant_a);
+    let rev3 = client.roster_revision();
+    assert!(rev3 > rev2);
+}
+
+#[test]
+fn test_list_merchants_reports_roster_revision() {
+    let (env, client, admin) = setup();
+    let merchant_a = Address::generate(&env);
+    let merchant_b = Address::generate(&env);
+
+    client.register_merchant(&admin, &merchant_a, &sample_name(&env));
+    client.register_merchant(&admin, &merchant_b, &sample_name(&env));
+
+    let page = client.list_merchants(&0, &1);
+    assert_eq!(page.roster_revision, client.roster_revision());
+    assert_eq!(page.merchants.len(), 1);
+    assert_eq!(page.next_offset, 1);
+}
+
+#[test]
+fn test_pagination_detects_roster_change_between_pages() {
+    let (env, client, admin) = setup();
+    let merchant_a = Address::generate(&env);
+    let merchant_b = Address::generate(&env);
+    let merchant_c = Address::generate(&env);
+
+    client.register_merchant(&admin, &merchant_a, &sample_name(&env));
+    client.register_merchant(&admin, &merchant_b, &sample_name(&env));
+
+    // First page of a traversal.
+    let first = client.list_merchants(&0, &1);
+    let start_revision = first.roster_revision;
+
+    // A roster mutation occurs mid-traversal.
+    client.register_merchant(&admin, &merchant_c, &sample_name(&env));
+
+    // Next page reports a different revision, signalling a stale traversal.
+    let second = client.list_merchants(&first.next_offset, &1);
+    assert_ne!(second.roster_revision, start_revision);
+
+    // Client restarts from offset 0 with the new revision.
+    let restarted = client.list_merchants(&0, &10);
+    assert_eq!(restarted.roster_revision, second.roster_revision);
+    assert_eq!(restarted.merchants.len(), 3);
+}
+
 }
