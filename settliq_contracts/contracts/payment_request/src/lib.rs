@@ -1,7 +1,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractimpl, contracttype, symbol_short, Address, Env, String,
+    contract, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol,
 };
 
 #[contracttype]
@@ -55,9 +55,18 @@ const ACTIVE_TTL_BUFFER_LEDGERS: u32 = 17_280; // ~1 day
 const SECONDS_PER_LEDGER: u64 = 5;
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IdOwner {
+    Single(Address),
+    Ambiguous,
+}
+
+#[contracttype]
 pub enum DataKey {
     Admin,
     Payment(String),
+    MerchantPayment(Address, String),
+    IdOwner(String),
 }
 
 /// Emitted when admin authority is rotated to a new address.
@@ -131,6 +140,145 @@ fn save_payment(env: &Env, key: &DataKey, payment: &Payment) {
 /// Load a payment without any authorization check.
 fn load_payment(env: &Env, key: &DataKey) -> Payment {
     env.storage().persistent().get(key).expect("Payment not found")
+}
+
+/// Resolve an unqualified payment ID to either a legacy `DataKey::Payment`
+/// record or a uniquely owned `DataKey::MerchantPayment` record.
+fn resolve_payment_key(env: &Env, id: &String) -> DataKey {
+    let legacy = DataKey::Payment(id.clone());
+    if env.storage().persistent().has(&legacy) {
+        return legacy;
+    }
+    match env
+        .storage()
+        .persistent()
+        .get::<_, IdOwner>(&DataKey::IdOwner(id.clone()))
+    {
+        Some(IdOwner::Single(merchant)) => DataKey::MerchantPayment(merchant, id.clone()),
+        Some(IdOwner::Ambiguous) => panic!("Ambiguous payment id: specify merchant"),
+        None => legacy,
+    }
+}
+
+/// Resolve a `(merchant, id)` pair, checking merchant-scoped storage first and
+/// falling back to a legacy `DataKey::Payment(id)` record owned by `merchant`.
+fn resolve_merchant_payment_key(env: &Env, merchant: &Address, id: &String) -> DataKey {
+    let scoped = DataKey::MerchantPayment(merchant.clone(), id.clone());
+    if env.storage().persistent().has(&scoped) {
+        return scoped;
+    }
+    let legacy = DataKey::Payment(id.clone());
+    if let Some(payment) = env.storage().persistent().get::<_, Payment>(&legacy) {
+        if &payment.merchant == merchant {
+            return legacy;
+        }
+    }
+    scoped
+}
+
+fn confirm_by_key(env: &Env, caller: &Address, id: String, key: &DataKey) {
+    caller.require_auth();
+    require_admin(env, caller);
+
+    let mut payment = load_payment(env, key);
+
+    if payment.status != PaymentStatus::Pending {
+        panic!("Invalid transition: can only confirm pending payments");
+    }
+
+    if env.ledger().timestamp() > payment.expiry {
+        panic!("Payment expired");
+    }
+
+    payment.status = PaymentStatus::Confirmed;
+    save_payment(env, key, &payment);
+
+    env.events().publish(
+        (symbol_short!("payment"), id, symbol_short!("confirmed")),
+        payment_event(env, &payment),
+    );
+}
+
+fn set_settling_by_key(env: &Env, caller: &Address, id: String, key: &DataKey) {
+    caller.require_auth();
+    require_admin(env, caller);
+
+    let mut payment = load_payment(env, key);
+
+    if payment.status != PaymentStatus::Confirmed {
+        panic!("Invalid transition: can only set settling from confirmed");
+    }
+
+    payment.status = PaymentStatus::Settling;
+    save_payment(env, key, &payment);
+
+    env.events().publish(
+        (symbol_short!("payment"), id, symbol_short!("settling")),
+        payment_event(env, &payment),
+    );
+}
+
+fn settle_by_key(env: &Env, caller: &Address, id: String, key: &DataKey) {
+    caller.require_auth();
+    require_admin(env, caller);
+
+    let mut payment = load_payment(env, key);
+
+    // Settling is a mandatory intermediate step: `set_settling` signals that a
+    // payout is in flight, so settle may only follow it.
+    if payment.status != PaymentStatus::Settling {
+        panic!("Invalid transition: can only settle from Settling");
+    }
+
+    payment.status = PaymentStatus::Settled;
+    save_payment(env, key, &payment);
+
+    env.events().publish(
+        (symbol_short!("payment"), id, symbol_short!("settled")),
+        payment_event(env, &payment),
+    );
+}
+
+fn fail_by_key(env: &Env, caller: &Address, id: String, key: &DataKey) {
+    caller.require_auth();
+    require_admin(env, caller);
+
+    let mut payment = load_payment(env, key);
+
+    if is_terminal(&payment.status) {
+        panic!("Invalid transition: payment already terminal");
+    }
+
+    payment.status = PaymentStatus::Failed;
+    save_payment(env, key, &payment);
+
+    env.events().publish(
+        (symbol_short!("payment"), id, symbol_short!("failed")),
+        payment_event(env, &payment),
+    );
+}
+
+fn expire_by_key(env: &Env, caller: &Address, id: String, key: &DataKey) {
+    caller.require_auth();
+    require_admin(env, caller);
+
+    let mut payment = load_payment(env, key);
+
+    if is_terminal(&payment.status) {
+        panic!("Invalid transition: payment already terminal");
+    }
+
+    if env.ledger().timestamp() <= payment.expiry {
+        panic!("Payment not yet expired");
+    }
+
+    payment.status = PaymentStatus::Expired;
+    save_payment(env, key, &payment);
+
+    env.events().publish(
+        (symbol_short!("payment"), id, symbol_short!("expired")),
+        payment_event(env, &payment),
+    );
 }
 
 /// Require that the caller is the stored admin.
@@ -227,7 +375,7 @@ impl PaymentRequestContract {
         env.storage().instance().set(&DataKey::Admin, &new_admin);
 
         env.events().publish(
-            (symbol_short!("admin"), symbol_short!("transferred")),
+            (symbol_short!("admin"), Symbol::new(&env, "transferred")),
             AdminTransferredEvent {
                 old_admin,
                 new_admin,
@@ -267,10 +415,36 @@ impl PaymentRequestContract {
         if asset == contract_addr {
             panic!("asset cannot be the contract address");
         }
-        let key = DataKey::Payment(id.clone());
+        let key = DataKey::MerchantPayment(merchant.clone(), id.clone());
         if env.storage().persistent().has(&key) {
             panic!("Payment already exists");
         }
+        let legacy_key = DataKey::Payment(id.clone());
+        let legacy_exists = if let Some(existing) = env.storage().persistent().get::<_, Payment>(&legacy_key) {
+            if existing.merchant == merchant {
+                panic!("Payment already exists");
+            }
+            true
+        } else {
+            false
+        };
+
+        let owner_key = DataKey::IdOwner(id.clone());
+        let new_owner = if legacy_exists {
+            IdOwner::Ambiguous
+        } else {
+            match env.storage().persistent().get::<_, IdOwner>(&owner_key) {
+                None => IdOwner::Single(merchant.clone()),
+                Some(IdOwner::Single(existing)) if existing == merchant => {
+                    IdOwner::Single(merchant.clone())
+                }
+                Some(_) => IdOwner::Ambiguous,
+            }
+        };
+        env.storage().persistent().set(&owner_key, &new_owner);
+        env.storage()
+            .persistent()
+            .extend_ttl(&owner_key, ACTIVE_TTL_THRESHOLD, ACTIVE_TTL_EXTEND);
 
         let payment = Payment {
             id: id.clone(),
@@ -298,27 +472,14 @@ impl PaymentRequestContract {
     /// Preconditions: status is `Pending` and `now <= expiry` (otherwise
     /// panics with "Payment expired"). Result: `Confirmed`.
     pub fn confirm(env: Env, caller: Address, id: String) {
-        caller.require_auth();
-        require_admin(&env, &caller);
+        let key = resolve_payment_key(&env, &id);
+        confirm_by_key(&env, &caller, id, &key);
+    }
 
-        let key = DataKey::Payment(id.clone());
-        let mut payment = load_payment(&env, &key);
-
-        if payment.status != PaymentStatus::Pending {
-            panic!("Invalid transition: can only confirm pending payments");
-        }
-
-        if env.ledger().timestamp() > payment.expiry {
-            panic!("Payment expired");
-        }
-
-        payment.status = PaymentStatus::Confirmed;
-        save_payment(&env, &key, &payment);
-
-        env.events().publish(
-            (symbol_short!("payment"), id, symbol_short!("confirmed")),
-            payment_event(&env, &payment),
-        );
+    /// Mark a merchant-scoped payment as confirmed.
+    pub fn confirm_for_merchant(env: Env, caller: Address, merchant: Address, id: String) {
+        let key = resolve_merchant_payment_key(&env, &merchant, &id);
+        confirm_by_key(&env, &caller, id, &key);
     }
 
     /// Move payment to settling state (initiate payout to merchant).
@@ -328,23 +489,14 @@ impl PaymentRequestContract {
     ///
     /// Preconditions: status is `Confirmed`. Result: `Settling`.
     pub fn set_settling(env: Env, caller: Address, id: String) {
-        caller.require_auth();
-        require_admin(&env, &caller);
+        let key = resolve_payment_key(&env, &id);
+        set_settling_by_key(&env, &caller, id, &key);
+    }
 
-        let key = DataKey::Payment(id.clone());
-        let mut payment = load_payment(&env, &key);
-
-        if payment.status != PaymentStatus::Confirmed {
-            panic!("Invalid transition: can only set settling from confirmed");
-        }
-
-        payment.status = PaymentStatus::Settling;
-        save_payment(&env, &key, &payment);
-
-        env.events().publish(
-            (symbol_short!("payment"), id, symbol_short!("settling")),
-            payment_event(&env, &payment),
-        );
+    /// Move a merchant-scoped payment to settling state.
+    pub fn set_settling_for_merchant(env: Env, caller: Address, merchant: Address, id: String) {
+        let key = resolve_merchant_payment_key(&env, &merchant, &id);
+        set_settling_by_key(&env, &caller, id, &key);
     }
 
     /// Mark payment as settled (funds received by merchant).
@@ -354,25 +506,14 @@ impl PaymentRequestContract {
     ///
     /// Preconditions: status is `Settling`. Result: `Settled` (terminal).
     pub fn settle(env: Env, caller: Address, id: String) {
-        caller.require_auth();
-        require_admin(&env, &caller);
+        let key = resolve_payment_key(&env, &id);
+        settle_by_key(&env, &caller, id, &key);
+    }
 
-        let key = DataKey::Payment(id.clone());
-        let mut payment = load_payment(&env, &key);
-
-        // Settling is a mandatory intermediate step: `set_settling` signals that a
-        // payout is in flight, so settle may only follow it.
-        if payment.status != PaymentStatus::Settling {
-            panic!("Invalid transition: can only settle from Settling");
-        }
-
-        payment.status = PaymentStatus::Settled;
-        save_payment(&env, &key, &payment);
-
-        env.events().publish(
-            (symbol_short!("payment"), id, symbol_short!("settled")),
-            payment_event(&env, &payment),
-        );
+    /// Mark a merchant-scoped payment as settled.
+    pub fn settle_for_merchant(env: Env, caller: Address, merchant: Address, id: String) {
+        let key = resolve_merchant_payment_key(&env, &merchant, &id);
+        settle_by_key(&env, &caller, id, &key);
     }
 
     /// Mark payment as failed.
@@ -383,23 +524,14 @@ impl PaymentRequestContract {
     /// Preconditions: status is non-terminal (`Pending`, `Confirmed` or
     /// `Settling`). Result: `Failed` (terminal).
     pub fn fail(env: Env, caller: Address, id: String) {
-        caller.require_auth();
-        require_admin(&env, &caller);
+        let key = resolve_payment_key(&env, &id);
+        fail_by_key(&env, &caller, id, &key);
+    }
 
-        let key = DataKey::Payment(id.clone());
-        let mut payment = load_payment(&env, &key);
-
-        if is_terminal(&payment.status) {
-            panic!("Invalid transition: payment already terminal");
-        }
-
-        payment.status = PaymentStatus::Failed;
-        save_payment(&env, &key, &payment);
-
-        env.events().publish(
-            (symbol_short!("payment"), id, symbol_short!("failed")),
-            payment_event(&env, &payment),
-        );
+    /// Mark a merchant-scoped payment as failed.
+    pub fn fail_for_merchant(env: Env, caller: Address, merchant: Address, id: String) {
+        let key = resolve_merchant_payment_key(&env, &merchant, &id);
+        fail_by_key(&env, &caller, id, &key);
     }
 
     /// Mark payment as expired.
@@ -410,27 +542,80 @@ impl PaymentRequestContract {
     /// Preconditions: status is non-terminal and `now > expiry` (otherwise
     /// panics with "Payment not yet expired"). Result: `Expired` (terminal).
     pub fn expire(env: Env, caller: Address, id: String) {
-        caller.require_auth();
-        require_admin(&env, &caller);
+        let key = resolve_payment_key(&env, &id);
+        expire_by_key(&env, &caller, id, &key);
+    }
 
-        let key = DataKey::Payment(id.clone());
-        let mut payment = load_payment(&env, &key);
+    /// Mark a merchant-scoped payment as expired.
+    pub fn expire_for_merchant(env: Env, caller: Address, merchant: Address, id: String) {
+        let key = resolve_merchant_payment_key(&env, &merchant, &id);
+        expire_by_key(&env, &caller, id, &key);
+    }
 
-        if is_terminal(&payment.status) {
-            panic!("Invalid transition: payment already terminal");
-        }
+    /// Read a payment record by ID (supports legacy records and unique IDs).
+    pub fn get_payment(env: Env, id: String) -> Payment {
+        let key = resolve_payment_key(&env, &id);
+        load_payment(&env, &key)
+    }
 
-        if env.ledger().timestamp() <= payment.expiry {
-            panic!("Payment not yet expired");
-        }
+    /// Read a merchant-scoped payment record (also falls back to legacy records
+    /// owned by the given merchant).
+    pub fn get_merchant_payment(env: Env, merchant: Address, id: String) -> Payment {
+        let key = resolve_merchant_payment_key(&env, &merchant, &id);
+        load_payment(&env, &key)
+    }
+}
 
-        payment.status = PaymentStatus::Expired;
-        save_payment(&env, &key, &payment);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{testutils::{Address as _, Ledger}, Address, Env, String};
 
-        env.events().publish(
-            (symbol_short!("payment"), id, symbol_short!("expired")),
-            payment_event(&env, &payment),
+    fn setup(env: &Env) -> (PaymentRequestContractClient<'static>, Address) {
+        env.mock_all_auths();
+        let admin = Address::generate(env);
+        let contract_id = env.register(PaymentRequestContract, (&admin,));
+        let client = PaymentRequestContractClient::new(env, &contract_id);
+        (client, admin)
+    }
+
+    #[test]
+    fn test_two_merchants_can_use_same_business_id_independently() {
+        let env = Env::default();
+        let (client, admin) = setup(&env);
+
+        let merchant_a = Address::generate(&env);
+        let merchant_b = Address::generate(&env);
+        let asset = Address::generate(&env);
+        let invoice_id = String::from_str(&env, "INV-001");
+
+        env.ledger().set_timestamp(0);
+        client.create_payment(&invoice_id, &merchant_a, &500, &asset, &1000);
+        client.create_payment(&invoice_id, &merchant_b, &900, &asset, &2000);
+
+        let pa = client.get_merchant_payment(&merchant_a, &invoice_id);
+        let pb = client.get_merchant_payment(&merchant_b, &invoice_id);
+        assert_eq!(pa.amount, 500);
+        assert_eq!(pb.amount, 900);
+        assert_eq!(pa.merchant, merchant_a);
+        assert_eq!(pb.merchant, merchant_b);
+
+        // Transitioning merchant A's request leaves merchant B's untouched.
+        client.confirm_for_merchant(&admin, &merchant_a, &invoice_id);
+        client.set_settling_for_merchant(&admin, &merchant_a, &invoice_id);
+        client.settle_for_merchant(&admin, &merchant_a, &invoice_id);
+
+        assert_eq!(
+            client.get_merchant_payment(&merchant_a, &invoice_id).status,
+            PaymentStatus::Settled
         );
+        assert_eq!(
+            client.get_merchant_payment(&merchant_b, &invoice_id).status,
+            PaymentStatus::Pending
+        );
+
+        // Unqualified lookup rejects ambiguous ID shared across merchants.
+        assert!(client.try_get_payment(&invoice_id).is_err());
     }
 
     /// Read a payment record.

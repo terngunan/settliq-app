@@ -225,11 +225,9 @@ impl MultisigAdminContract {
         );
 
         // Auto-executes only once approvals reach THRESHOLD (>= 2), which
-        // requires at least one distinct approver beyond the proposer.
+        // requires at least one distinct approve
         Self::maybe_execute(&env, &mut proposal);
         env.storage().persistent().set(&key, &proposal);
-        // Keep the proposal alive on each signature so it does not get
-        // archived mid-governance while still awaiting further approvals.
         env.storage().persistent().extend_ttl(
             &key,
             PROPOSAL_TTL_THRESHOLD,
@@ -237,6 +235,150 @@ impl MultisigAdminContract {
         );
     }
 
-   
+    pub fn reject_proposal(env: Env, caller: Address, proposal_id: u64) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
 
-/* … truncated 1308 chars — edit only what you need near the top … */
+        let key = DataKey::Proposal(proposal_id);
+        let mut proposal: Proposal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("proposal not found");
+
+        if proposal.executed {
+            panic!("proposal already executed");
+        }
+        if proposal.rejected {
+            panic!("proposal already rejected");
+        }
+
+        proposal.rejected = true;
+        env.storage().persistent().set(&key, &proposal);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PROPOSAL_TTL_THRESHOLD,
+            PROPOSAL_TTL_EXTEND_TO,
+        );
+
+        env.events().publish(
+            ("MULTISIG", "proposal_rejected"),
+            ProposalRejectedEvent {
+                proposal_id,
+                rejecter: caller,
+            },
+        );
+    }
+
+    pub fn execute_proposal(env: Env, caller: Address, proposal_id: u64) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let key = DataKey::Proposal(proposal_id);
+        let mut proposal: Proposal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("proposal not found");
+
+        if env.ledger().timestamp() > proposal.expires_at {
+            panic!("proposal expired");
+        }
+        if proposal.executed {
+            panic!("proposal already executed");
+        }
+        if proposal.rejected {
+            panic!("proposal already rejected");
+        }
+        if proposal.approvals.len() < Self::threshold(&env) {
+            panic!("insufficient approvals");
+        }
+
+        Self::maybe_execute(&env, &mut proposal);
+        env.storage().persistent().set(&key, &proposal);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PROPOSAL_TTL_THRESHOLD,
+            PROPOSAL_TTL_EXTEND_TO,
+        );
+    }
+
+    pub fn get_proposal(env: Env, proposal_id: u64) -> Proposal {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Proposal(proposal_id))
+            .expect("proposal not found")
+    }
+
+    pub fn get_admins(env: Env) -> Vec<Address> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admins)
+            .expect("admins not set")
+    }
+
+    pub fn get_threshold(env: Env) -> u32 {
+        Self::threshold(&env)
+    }
+
+    pub fn prune_proposal(env: Env, caller: Address, proposal_id: u64) {
+        caller.require_auth();
+        Self::require_admin(&env, &caller);
+
+        let key = DataKey::Proposal(proposal_id);
+        let proposal: Proposal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("proposal not found");
+
+        if !proposal.executed && !proposal.rejected {
+            panic!("proposal still active");
+        }
+
+        env.storage().persistent().remove(&key);
+        env.events().publish(
+            ("MULTISIG", "proposal_pruned"),
+            ProposalPrunedEvent { proposal_id },
+        );
+    }
+
+    fn require_admin(env: &Env, caller: &Address) {
+        let admins: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admins)
+            .expect("admins not set");
+        if !admins.iter().any(|a| a == *caller) {
+            panic!("caller is not an admin");
+        }
+    }
+
+    fn threshold(env: &Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::Threshold)
+            .unwrap_or(THRESHOLD)
+    }
+
+    fn has_approved(approvals: &Vec<Address>, caller: &Address) -> bool {
+        approvals.iter().any(|a| a == *caller)
+    }
+
+    fn maybe_execute(env: &Env, proposal: &mut Proposal) {
+        if proposal.executed || proposal.rejected {
+            return;
+        }
+        if proposal.approvals.len() < Self::threshold(env) {
+            return;
+        }
+        proposal.executed = true;
+        env.events().publish(
+            ("MULTISIG", "proposal_executed"),
+            ProposalExecutedEvent {
+                proposal_id: proposal.id,
+                operation: proposal.operation.clone(),
+            },
+        );
+    }
+}

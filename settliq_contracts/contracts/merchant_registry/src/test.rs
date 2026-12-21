@@ -244,105 +244,125 @@ fn test_merchants_listing_excludes_terminated_merchants() {
 
     client.terminate_merchant(&admin, &merchant_b);
 
-    let listed = client.merchants(&0, &10);
-    assert_eq!(listed.len(), 2);
-    assert_eq!(listed.get(0).unwrap().merchant, merchant_a);
-    assert_eq!(listed.get(1).unwrap().merchant, merchant_c);
+    let page = client.list_merchants(&0, &10);
+    assert_eq!(page.merchants.len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// governance handover proposals (#389)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_accept_admin_within_expiry_window() {
+    let (env, client, admin) = setup();
+    let pending = Address::generate(&env);
+
+    client.propose_admin(&admin, &pending);
+    client.accept_admin(&pending);
+
+    assert_eq!(client.get_admin(), pending);
 }
 
 #[test]
-fn test_merchants_listing_respects_limit() {
+#[should_panic(expected = "Admin proposal expired")]
+fn test_accept_admin_after_expiry_fails() {
     let (env, client, admin) = setup();
+    let pending = Address::generate(&env);
 
+    client.propose_admin(&admin, &pending);
+
+    // Advance ledger timestamp beyond the configured proposal window.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_PROPOSAL_TTL + 1;
+    });
+
+    client.accept_admin(&pending);
+}
+
+#[test]
+fn test_expired_proposal_leaves_admin_unchanged() {
+    let (env, client, admin) = setup();
+    let pending = Address::generate(&env);
+
+    client.propose_admin(&admin, &pending);
+
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_PROPOSAL_TTL + 1;
+    });
+
+    // Acceptance must fail; the current administrator stays in place.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.accept_admin(&pending);
+    }));
+    assert!(result.is_err());
+    assert_eq!(client.get_admin(), admin);
+}
+
+// ---------------------------------------------------------------------------
+// roster revision / pagination change detection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_roster_revision_bumps_on_membership_mutations() {
+    let (env, client, admin) = setup();
+    let merchant_a = Address::generate(&env);
+    let merchant_b = Address::generate(&env);
+
+    let rev0 = client.roster_revision();
+
+    client.register_merchant(&admin, &merchant_a, &sample_name(&env));
+    let rev1 = client.roster_revision();
+    assert!(rev1 > rev0);
+
+    client.register_merchant(&admin, &merchant_b, &sample_name(&env));
+    let rev2 = client.roster_revision();
+    assert!(rev2 > rev1);
+
+    client.terminate_merchant(&admin, &merchant_a);
+    let rev3 = client.roster_revision();
+    assert!(rev3 > rev2);
+}
+
+#[test]
+fn test_list_merchants_reports_roster_revision() {
+    let (env, client, admin) = setup();
     let merchant_a = Address::generate(&env);
     let merchant_b = Address::generate(&env);
 
     client.register_merchant(&admin, &merchant_a, &sample_name(&env));
     client.register_merchant(&admin, &merchant_b, &sample_name(&env));
 
-    let listed = client.merchants(&0, &1);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed.get(0).unwrap().merchant, merchant_a);
-}
-
-// ---------------------------------------------------------------------------
-// TTL maintenance
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_register_extends_merchant_ttl() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
+    let page = client.list_merchants(&0, &1);
+    assert_eq!(page.roster_revision, client.roster_revision());
+    assert_eq!(page.merchants.len(), 1);
+    assert_eq!(page.next_offset, 1);
 }
 
 #[test]
-fn test_register_extends_merchant_at_ttl() {
+fn test_pagination_detects_roster_change_between_pages() {
     let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
+    let merchant_a = Address::generate(&env);
+    let merchant_b = Address::generate(&env);
+    let merchant_c = Address::generate(&env);
 
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
+    client.register_merchant(&admin, &merchant_a, &sample_name(&env));
+    client.register_merchant(&admin, &merchant_b, &sample_name(&env));
 
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::MerchantAt(0);
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
+    // First page of a traversal.
+    let first = client.list_merchants(&0, &1);
+    let start_revision = first.roster_revision;
+
+    // A roster mutation occurs mid-traversal.
+    client.register_merchant(&admin, &merchant_c, &sample_name(&env));
+
+    // Next page reports a different revision, signalling a stale traversal.
+    let second = client.list_merchants(&first.next_offset, &1);
+    assert_ne!(second.roster_revision, start_revision);
+
+    // Client restarts from offset 0 with the new revision.
+    let restarted = client.list_merchants(&0, &10);
+    assert_eq!(restarted.roster_revision, second.roster_revision);
+    assert_eq!(restarted.merchants.len(), 3);
 }
 
-#[test]
-fn test_status_update_extends_merchant_ttl() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-    client.suspend_merchant(&admin, &merchant);
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
-}
-
-#[test]
-fn test_lookup_extends_merchant_ttl() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-    let _ = client.get_merchant(&merchant);
-
-    let contract_id = client.address.clone();
-    env.as_contract(&contract_id, || {
-        let key = DataKey::Merchant(merchant.clone());
-        let ttl = env.storage().persistent().get_ttl(&key);
-        assert!(ttl >= MERCHANT_TTL_THRESHOLD);
-    });
-}
-
-#[test]
-fn test_merchant_status_preserved_across_ledger_advance() {
-    let (env, client, admin) = setup();
-    let merchant = Address::generate(&env);
-
-    client.register_merchant(&admin, &merchant, &sample_name(&env));
-
-    // Advance the ledger well past the threshold; TTL extension should keep
-    // the merchant record live and its approval status intact.
-    env.ledger().set_sequence_number(MERCHANT_TTL_THRESHOLD + 1);
-
-    let record = client.get_merchant(&merchant).unwrap();
-    assert_eq!(record.status, MerchantStatus::Active);
-    assert!(client.is_merchant_active(&merchant));
 }

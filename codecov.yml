@@ -1,3 +1,26 @@
+# Codecov configuration for Settliq.
+#
+# Coverage is uploaded with two independent flags from .github/workflows/ci.yml:
+#   - `backend`  -> backend/coverage/cobertura-coverage.xml
+#   - `rust`     -> settliq_contracts/target/coverage/cobertura.xml
+#
+# Each flag gets its own patch status so regressions can be attributed to the
+# component that caused them. The default `patch` status remains as a fallback
+# for reports that arrive without a recognised flag (e.g. a manual upload or a
+# new component that has not been wired up yet), so a missing flag upload never
+# silently skips the check or fails misleadingly.
+#
+# Behaviour by change type:
+#   - Backend-only change: only the `backend` flag uploads; `backend/patch`
+#     reports the backend patch coverage. `rust/patch` is skipped because no
+#     rust report was uploaded for the commit.
+#   - Contracts-only change: only the `rust` flag uploads; `rust/patch` reports
+#     the contracts patch coverage. `backend/patch` is skipped.
+#   - Mixed change: both flags upload and both `backend/patch` and `rust/patch`
+#     report independently.
+#   - No flag upload (e.g. docs-only or a manual upload): the default `patch`
+#     status applies the same 2% threshold so coverage is still gated.
+
 coverage:
   status:
     project:
@@ -8,3 +31,24 @@ coverage:
       default:
         target: auto
         threshold: 2%
+      backend:
+        flags:
+          - backend
+        target: auto
+        threshold: 2%
+      rust:
+        flags:
+          - rust
+        target: auto
+        threshold: 2%
+
+flag_management:
+  default_rules:
+    carryforward: true
+  individual_flags:
+    - name: backend
+      paths:
+        - backend/
+    - name: rust
+      paths:
+        - settliq_contracts/

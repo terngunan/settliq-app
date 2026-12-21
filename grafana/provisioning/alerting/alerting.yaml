@@ -1,6 +1,6 @@
 apiVersion: 1
 
-rules:
+groups:
   - orgId: 1
     name: BackendLogsAlerts
     folder: "Backend Alerts"
