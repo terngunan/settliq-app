@@ -114,6 +114,19 @@ struct UpgradeCancelledEvent {
 }
 
 #[contracttype]
+struct UpgradeAppliedEvent {
+    new_wasm_hash: BytesN<32>,
+    version: u32,
+}
+
+#[contracttype]
+struct EmergencySignerRotatedEvent {
+    old_signer: Address,
+    new_signer: Address,
+    caller: Address,
+}
+
+#[contracttype]
 struct DisputeSplitResolvedEvent {
     payment_id: BytesN<32>,
     merchant_amount: i128,
@@ -271,9 +284,19 @@ impl PaymentEscrowContract {
         env.storage().instance().remove(&DataKey::PendingUpgradeLedger);
 
         let version: u32 = env.storage().instance().get(&DataKey::Version).unwrap_or(0);
-        env.storage().instance().set(&DataKey::Version, &(version + 1));
+        let new_version = version + 1;
+        env.storage().instance().set(&DataKey::Version, &new_version);
 
-        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+
+        env.events().publish(
+            ("ESCROW", "upgrade_applied"),
+            UpgradeAppliedEvent {
+                new_wasm_hash,
+                version: new_version,
+            },
+        );
     }
 
     /// Return the current contract version.
@@ -963,6 +986,70 @@ impl PaymentEscrowContract {
             .unwrap_or(false)
     }
 
+    /// Rotate one emergency signer in the 3-signer roster, approved by a
+    /// 2-of-3 quorum of the current emergency signers. Validates that the
+    /// retired signer is in the roster, the replacement is distinct and not
+    /// already in the roster, and preserves the 3-signer roster size so
+    /// 2-of-3 quorum remains satisfiable.
+    pub fn rotate_emergency_signer(
+        env: Env,
+        caller: Address,
+        signer_one: Address,
+        signer_two: Address,
+        old_signer: Address,
+        new_signer: Address,
+    ) {
+        Self::require_emergency_quorum(&env, &caller, &signer_one, &signer_two);
+
+        if old_signer == new_signer {
+            panic!("New signer must differ from retired signer");
+        }
+
+        let signers: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::EmergencySigners)
+            .unwrap();
+
+        let mut found_old = false;
+        let mut updated: Vec<Address> = Vec::new(&env);
+        for signer in signers.iter() {
+            if signer == new_signer {
+                panic!("New signer already in roster");
+            }
+            if signer == old_signer {
+                found_old = true;
+                updated.push_back(new_signer.clone());
+            } else {
+                updated.push_back(signer);
+            }
+        }
+
+        if !found_old {
+            panic!("Old signer not in roster");
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::EmergencySigners, &updated);
+        env.events().publish(
+            ("ESCROW", "emergency_signer_rotated"),
+            EmergencySignerRotatedEvent {
+                old_signer,
+                new_signer,
+                caller,
+            },
+        );
+    }
+
+    /// Return the current emergency signer roster.
+    pub fn get_emergency_signers(env: Env) -> Vec<Address> {
+        env.storage()
+            .instance()
+            .get(&DataKey::EmergencySigners)
+            .unwrap()
+    }
+
     fn require_admin(env: &Env, caller: &Address) {
         let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
         if caller != &admin {
@@ -1021,6 +1108,26 @@ impl PaymentEscrowContract {
         let token_addr = Self::token_address(env, asset_type);
         token::Client::new(env, &token_addr)
             .transfer(&env.current_contract_address(), recipient, &amount);
+    }
+
+    fn require_emergency_quorum(
+        env: &Env,
+        caller: &Address,
+        signer_one: &Address,
+        signer_two: &Address,
+    ) {
+        caller.require_auth();
+        if signer_one == signer_two {
+            panic!("Emergency signers must be distinct");
+        }
+        if signer_one != caller {
+            signer_one.require_auth();
+        }
+        if signer_two != caller {
+            signer_two.require_auth();
+        }
+        Self::require_emergency_signer(env, signer_one);
+        Self::require_emergency_signer(env, signer_two);
     }
 
     fn require_emergency_signer(env: &Env, signer: &Address) {
