@@ -2,7 +2,7 @@
 
 use crate::{
     AdminTransferredEvent, BatchesArchivedEvent, MerkleProofNode, ReconciliationContract,
-    ReconciliationContractClient, ReconciliationSubmittedEvent, MAX_PROOF_DEPTH,
+    ReconciliationContractClient, ReconciliationSubmittedEvent, SettlementVerification, MAX_PROOF_DEPTH,
 };
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
@@ -99,6 +99,68 @@ fn test_verify_settlement_invalid_proof_returns_mismatch() {
 
     let mismatch = client.verify_settlement(&payment_a, &invalid_proof);
     assert!(mismatch);
+}
+
+#[test]
+fn test_inspect_settlement_proof_distinguishes_missing_batch() {
+    let (env, client, _admin) = setup_env();
+    let payment_a = make_id(&env, 10);
+    let payment_b = make_id(&env, 20);
+    let leaf_b = hash_leaf(&env, &payment_b);
+
+    let proof = vec![
+        &env,
+        MerkleProofNode {
+            sibling: leaf_b,
+            is_left: false,
+        },
+    ];
+
+    // No batch has been submitted yet.
+    assert_eq!(
+        client.inspect_settlement_proof(&payment_a, &proof),
+        SettlementVerification::MissingBatch
+    );
+    // Existing boolean callers still see a mismatch.
+    assert!(client.verify_settlement(&payment_a, &proof));
+}
+
+#[test]
+fn test_inspect_settlement_proof_distinguishes_valid_and_invalid() {
+    let (env, client, admin) = setup_env();
+    let payment_a = make_id(&env, 10);
+    let payment_b = make_id(&env, 20);
+    let wrong = make_id(&env, 99);
+
+    let leaf_a = hash_leaf(&env, &payment_a);
+    let leaf_b = hash_leaf(&env, &payment_b);
+    let wrong_leaf = hash_leaf(&env, &wrong);
+    let root = hash_pair(&env, &leaf_a, &leaf_b);
+    client.submit_merkle_root(&admin, &root);
+
+    let valid_proof = vec![
+        &env,
+        MerkleProofNode {
+            sibling: leaf_b,
+            is_left: false,
+        },
+    ];
+    let invalid_proof = vec![
+        &env,
+        MerkleProofNode {
+            sibling: wrong_leaf,
+            is_left: false,
+        },
+    ];
+
+    assert_eq!(
+        client.inspect_settlement_proof(&payment_a, &valid_proof),
+        SettlementVerification::Valid
+    );
+    assert_eq!(
+        client.inspect_settlement_proof(&payment_a, &invalid_proof),
+        SettlementVerification::InvalidProof
+    );
 }
 
 #[test]
@@ -244,7 +306,7 @@ fn test_old_proof_still_verifies_after_a_newer_batch_lands() {
     let batch_id = client.submit_merkle_root(&admin, &root);
 
     // A later reconciliation cycle replaces the current root.
-    client.submit_merkle_root(&admin, &make_id(&env, 99));
+    client.submit_merkle_root(&admin, &make_id(&env, 30));
 
     // The historical batch is still addressable and its proof still verifies.
     assert_eq!(client.get_batch(&batch_id).unwrap().merkle_root, root);

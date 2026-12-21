@@ -63,6 +63,10 @@ pub struct PaymentConfirmationState {
     pub required_confs: u32,     // required count snapshotted at first confirmation
     pub settling: bool,          // already transitioned to settling state
     pub failed: bool,            // terminal failure state
+    /// Escrow contract bound when this confirmation lifecycle started (issue #414).
+    /// Snapshotted on the first confirmation so a later relink cannot switch the
+    /// source of payment metadata/release for an in-flight payment.
+    pub escrow_contract: Option<Address>,
 }
 
 // ── storage keys ────────────────────────────────────────────────────────────
@@ -165,7 +169,31 @@ impl StellarConfirmationsContract {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
-        // Cross-contract check: if a payment_escrow contract is linked, verify
+        // Load consolidated payment state (issue #74) before the escrow check so
+        // we can resolve the escrow binding for this payment's lifecycle.
+        let mut state = Self::load_payment_state(&env, &payment_id);
+
+        // Resolve the escrow binding for this confirmation (issue #414).
+        //
+        // A pending confirmation keeps the escrow contract that was snapshotted
+        // when its lifecycle started, so a relink mid-payment cannot switch the
+        // source of payment metadata/release. New payments (no snapshot yet)
+        // bind to the currently configured escrow contract.
+        let escrow_address = match state.escrow_contract.clone() {
+            Some(bound) => Some(bound),
+            None => {
+                let current = env
+                    .storage()
+                    .instance()
+                    .get::<_, Address>(&DataKey::PaymentEscrowContract);
+                if state.confs == 0 {
+                    state.escrow_contract = current.clone();
+                }
+                current
+            }
+        };
+
+        // Cross-contract check: if a payment_escrow contract is bound, verify
         // `amount`/`merchant` against the real on-chain payment record for
         // `payment_id` before recording this confirmation. This closes the gap
         // where a compromised/malfunctioning monitor could fabricate
@@ -174,10 +202,6 @@ impl StellarConfirmationsContract {
         // This is the single cross-contract lookup for the whole invocation;
         // the threshold-crossing branch below reuses this verification rather
         // than issuing a second identical `get_payment` call (issue #108).
-        let escrow_address = env
-            .storage()
-            .instance()
-            .get::<_, Address>(&DataKey::PaymentEscrowContract);
         if let Some(ref escrow_address) = escrow_address {
             let escrow_client = PaymentEscrowClient::new(&env, escrow_address);
             let payment = escrow_client.get_payment(&payment_id);
@@ -187,9 +211,6 @@ impl StellarConfirmationsContract {
 
         // Guard: ledger_seq must not be in the future relative to the actual chain state
         assert!(ledger_seq <= env.ledger().sequence(), "ledger_seq exceeds current ledger");
-
-        // Load consolidated payment state (issue #74)
-        let mut state = Self::load_payment_state(&env, &payment_id);
 
         // Guard: ledger_seq must be strictly greater than the last one recorded
         // for this payment. Allowing ledger_seq == last_seen would permit multiple
