@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
+mod allowlist_event_tests;
 mod roster_tests;
 mod split_tests;
 
@@ -40,6 +41,14 @@ pub struct FeeDistributedEvent {
 pub struct AdminTransferredEvent {
     pub old_admin: Address,
     pub new_admin: Address,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenAllowlistChangedEvent {
+    pub token: Address,
+    /// "added" or "removed".
+    pub action: Symbol,
 }
 
 #[contract]
@@ -142,7 +151,8 @@ impl FeeDistributorContract {
         env.storage().instance().set(&DataKey::AllowedTokens, &allowed);
         env.storage()
             .instance()
-            .set(&DataKey::AllowedToken(token), &true);
+            .set(&DataKey::AllowedToken(token.clone()), &true);
+        Self::publish_allowlist_change(&env, token, "added");
     }
 
     /// Remove a token from the allowlist.
@@ -165,16 +175,34 @@ impl FeeDistributorContract {
         let mut tokens: soroban_sdk::Vec<Address> = env
             .storage()
             .instance()
-            .get(&Symbol::new(&env, "allowed_tokens"))
-            .unwrap();
-        let mut updated = soroban_sdk::Vec::<Address>::new(&env);
-        for t in tokens.iter() {
+            .get(&DataKey::AllowedTokens)
+            .unwrap_or(Vec::new(&env));
+        let mut updated: Vec<Address> = Vec::new(&env);
+        let mut removed = false;
+        for t in allowed.iter() {
             if t != token {
                 updated.push_back(t);
+            } else {
+                removed = true;
             }
+        }
+        if !removed {
+            return;
+        }
+        env.storage().instance().set(&DataKey::AllowedTokens, &updated);
+        Self::publish_allowlist_change(&env, token, "removed");
+            if t != token {
+                updated.push_back(t);
+            } else {
+                removed = true;
+            }
+        }
+        if !removed {
+            return;
         }
         tokens = updated;
         env.storage().instance().set(&Symbol::new(&env, "allowed_tokens"), &tokens);
+        Self::publish_allowlist_change(&env, token, "removed");
     }
 
     pub fn distribute(env: Env, caller: Address, token: Address, amount: i128) {
@@ -243,6 +271,19 @@ impl FeeDistributorContract {
             .get::<_, Vec<Address>>(&DataKey::AllowedTokens)
             .map(|tokens| tokens.contains(token))
             .unwrap_or(false)
+    }
+
+    fn publish_allowlist_change(env: &Env, token: Address, action: &str) {
+        env.events().publish(
+            (
+                Symbol::new(env, "FEE_DISTRIBUTOR"),
+                Symbol::new(env, "token_allowlist_changed"),
+            ),
+            TokenAllowlistChangedEvent {
+                token,
+                action: Symbol::new(env, action),
+            },
+        );
     }
 }
 
