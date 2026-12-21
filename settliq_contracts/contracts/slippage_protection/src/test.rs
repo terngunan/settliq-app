@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use crate::{SlippageProtectionContract, SlippageProtectionContractClient};
+use crate::{SlippageEvaluation, SlippageProtectionContract, SlippageProtectionContractClient};
 use soroban_sdk::{testutils::{Address as _, Events as _}, Address, Env, IntoVal};
 
 fn setup_env() -> (Env, SlippageProtectionContractClient<'static>, Address) {
@@ -96,6 +96,52 @@ fn test_check_slippage_large_deviation_reverts() {
 fn test_check_slippage_zero_expected_reverts() {
     let (_env, client, _admin) = setup_env();
     client.check_slippage(&0, &100);
+}
+
+// ── Issue #413: durable client-facing failure signal ─────────────────────────
+
+#[test]
+fn test_evaluate_slippage_distinguishes_tolerance_failure_from_invalid_input() {
+    let (_env, client, _admin) = setup_env();
+
+    // Tolerance failure: 101 bps deviation exceeds the 100 bps default.
+    assert_eq!(
+        client.evaluate_slippage(&10_000, &9_899),
+        SlippageEvaluation::ToleranceExceeded
+    );
+
+    // Invalid input: expected must be > 0.
+    assert_eq!(
+        client.evaluate_slippage(&0, &100),
+        SlippageEvaluation::InvalidInput
+    );
+
+    // Within tolerance: 50 bps deviation.
+    assert_eq!(
+        client.evaluate_slippage(&10_000, &9_950),
+        SlippageEvaluation::WithinTolerance
+    );
+}
+
+#[test]
+fn test_evaluate_slippage_for_pair_uses_pair_override() {
+    let (env, client, admin) = setup_env();
+    let token_a = Address::generate(&env);
+    let token_b = Address::generate(&env);
+
+    client.set_pair_max_slippage(&admin, &token_a, &token_b, &50);
+
+    // 80 bps exceeds the 50 bps pair override.
+    assert_eq!(
+        client.evaluate_slippage_for_pair(&token_b, &token_a, &10_000, &9_920),
+        SlippageEvaluation::ToleranceExceeded
+    );
+
+    // 30 bps is within the 50 bps pair override.
+    assert_eq!(
+        client.evaluate_slippage_for_pair(&token_a, &token_b, &10_000, &9_970),
+        SlippageEvaluation::WithinTolerance
+    );
 }
 
 // ── set_max_slippage ─────────────────────────────────────────────────────────
@@ -237,7 +283,6 @@ fn test_pair_override_does_not_affect_other_pairs() {
     // Pair (A, C) must still use the global default (100 bps).
     assert_eq!(client.get_pair_max_slippage(&token_a, &token_c), 100);
 }
-
 // ── Issue #412: bounded pair policy registry ─────────────────────────────────
 
 #[test]
