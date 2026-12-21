@@ -246,10 +246,7 @@ impl LiquidityRouter {
     /// Returns the list of approved pools (issue #69)
     pub fn get_approved_pools(env: Env) -> Vec<Address> {
         env.storage()
-            .instance()
-            .get(&DataKey::ApprovedPools)
-            .unwrap_or_else(|| Vec::new(&env))
-    }
+            .insta
 
     // Issue #387: Probe an allowlisted pool's reserves, converting any
     // integration failure (unavailable or incompatible pool) into an explicit
@@ -290,7 +287,9 @@ impl LiquidityRouter {
         let total_reserve = reserve_a.saturating_add(reserve_b);
 
         // Valid low-liquidity result: route to classic DEX fallback.
-        if total_reserve <= 0 || amount.saturating_mul(10_000) > total_reserve.saturating_mul(threshold_bps as i128) {
+        // The threshold comparison is inclusive: when the impact equals the
+        // configured threshold exactly, fall back to the classic DEX.
+        if total_reserve <= 0 || amount.saturating_mul(10_000) >= total_reserve.saturating_mul(threshold_bps as i128) {
             env.events().publish(
                 (Symbol::new(&env, "FallbackRouteUsed"),),
                 FallbackRouteUsed {
