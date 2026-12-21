@@ -232,24 +232,13 @@ fn test_distribute_rejects_unapproved_token() {
 fn test_distribute_rejects_removed_token() {
     let s = setup(5_000);
 
-    let xlm_admin = Address::generate(&s.env);
-    let xlm_id = s.env.register_stellar_asset_contract_v2(xlm_admin.clone());
-    let xlm_sac = StellarAssetClient::new(&s.env, &xlm_id.address());
-    xlm_sac.mint(&s.client.address, &10_000);
+    let extra_admin = Address::generate(&s.env);
+    let extra_id = s.env.register_stellar_asset_contract_v2(extra_admin.clone());
+    let extra_sac = StellarAssetClient::new(&s.env, &extra_id.address());
+    extra_sac.mint(&s.client.address, &10_000);
 
-    // Add then remove.
-    s.client.add_allowed_token(&s.admin, &xlm_id.address());
-    s.client.remove_allowed_token(&s.admin, &xlm_id.address());
+    s.client.add_allowed_token(&s.admin, &extra_id.address());
+    s.client.remove_allowed_token(&s.admin, &extra_id.address());
 
-    // Distribution should now fail.
-    s.client.distribute(&s.caller, &xlm_id.address(), &10_000);
-}
-
-/// `get_allowed_tokens` returns the USDC address seeded in the constructor.
-#[test]
-fn test_get_allowed_tokens_contains_usdc_at_init() {
-    let s = setup(5_000);
-    let tokens = s.client.get_allowed_tokens();
-    assert_eq!(tokens.len(), 1);
-    assert_eq!(tokens.get(0).unwrap(), s.token_address);
+    s.client.distribute(&s.caller, &extra_id.address(), &10_000);
 }

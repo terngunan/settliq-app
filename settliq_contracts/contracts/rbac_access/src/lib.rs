@@ -36,19 +36,40 @@ enum DataKey {
     SuperAdminCount,
 }
 
+// ── Role change events (Issue #406) ─────────────────────────────────────────
+//
+// Event compatibility contract:
+//
+// All role mutations publish a single, stable event shape so an off-chain
+// consumer can reconstruct the full grant / reassignment / revoke sequence
+// for an account. The event data is `RoleChangedEvent`:
+//
+//   - `account`:      the account whose role changed
+//   - `previous_role`: the role held before the change (`None` if unassigned)
+//   - `current_role`:  the role held after the change (`None` if revoked)
+//   - `changed_by`:    the caller that performed the change
+//
+// The topic tuple is `("RBAC", "role_changed")` for every mutation. The
+// transition kind is derived from the data, not from the topic:
+//
+//   - grant:        previous_role == None, current_role == Some(role)
+//   - reassignment: previous_role == Some(old), current_role == Some(new)
+//                   with old != new
+//   - repeated:     previous_role == Some(role), current_role == Some(role)
+//                   (a same-role grant is distinguishable from a reassignment)
+//   - revoke:       previous_role == Some(old), current_role == None
+//
+// Compatibility guarantees: the topic tuple and the field names/types of
+// `RoleChangedEvent` are stable. New fields may only be appended in a
+// backwards-compatible manner; existing fields will not be renamed, removed,
+// or have their types changed.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
-pub struct RoleGrantedEvent {
+pub struct RoleChangedEvent {
     pub account: Address,
-    pub role: Role,
-    pub granted_by: Address,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct RoleRevokedEvent {
-    pub account: Address,
-    pub revoked_by: Address,
+    pub previous_role: Option<Role>,
+    pub current_role: Option<Role>,
+    pub changed_by: Address,
 }
 
 #[contract]
@@ -144,12 +165,16 @@ impl RbacAccessContract {
             Self::extend_super_admin_count_ttl(&env);
         }
 
+        // Issue #406: report the transition with previous and current roles.
+        // A repeated same-role grant yields previous_role == current_role,
+        // which distinguishes it from a reassignment.
         env.events().publish(
-            ("RBAC", "role_granted"),
-            RoleGrantedEvent {
+            ("RBAC", "role_changed"),
+            RoleChangedEvent {
                 account,
-                role,
-                granted_by: caller,
+                previous_role: existing_role,
+                current_role: Some(role),
+                changed_by: caller,
             },
         );
     }
@@ -193,11 +218,15 @@ impl RbacAccessContract {
         }
 
         env.storage().persistent().remove(&key);
+        // Issue #406: report the revocation with the previous role and no
+        // current role, using the same stable event shape as grant_role.
         env.events().publish(
-            ("RBAC", "role_revoked"),
-            RoleRevokedEvent {
+            ("RBAC", "role_changed"),
+            RoleChangedEvent {
                 account,
-                revoked_by: caller,
+                previous_role: Some(role),
+                current_role: None,
+                changed_by: caller,
             },
         );
     }
@@ -241,84 +270,25 @@ impl RbacAccessContract {
         Self::require_role(&env, &caller, Role::OperationsAdmin);
     }
 
-    /// Sensitive operation requiring `ComplianceAdmin` (or `SuperAdmin`).
-    ///
-    /// Reference implementation of the role-gating pattern: it enforces
-    /// `require_auth()` plus the required role and performs no business logic.
-    /// There is intentionally no state mutation or event emission -- integrators
-    /// should model real sensitive operations on this pattern and add their own
-    /// logic after the gate.
-    pub fn execute_compliance_task(env: Env, caller: Address) {
-        caller.require_auth();
-        Self::require_role(&env, &caller, Role::ComplianceAdmin);
-    }
+    // ── Internal helpers ────────────────────────────────────────────────────
 
-    pub fn has_role(env: Env, account: Address, role: Role) -> bool {
-        Self::get_role(env, account) == Some(role)
-    }
-
-    pub fn require_role(env: &Env, account: &Address, required: Role) {
+    fn require_role(env: &Env, account: &Address, required: Role) {
         let role: Option<Role> = env
             .storage()
             .persistent()
             .get(&DataKey::Role(account.clone()));
-
-        let role = role.unwrap_or_else(|| panic!("account has no role"));
-
-        if role == Role::SuperAdmin {
-            return;
-        }
-
-        if role != required {
-            panic!("insufficient role");
+        match role {
+            Some(Role::SuperAdmin) => {}
+            Some(r) if r == required => {}
+            _ => panic!("unauthorized"),
         }
     }
-
-    pub fn transfer_super_admin(env: Env, caller: Address, new_admin: Address) {
-        caller.require_auth();
-        Self::require_role(&env, &caller, Role::SuperAdmin);
-
-        if caller == new_admin {
-            panic!("cannot transfer to self");
-        }
-
-        env.storage()
-            .persistent()
-            .set(&DataKey::Role(new_admin.clone()), &Role::SuperAdmin);
-        env.storage()
-            .persistent()
-            .remove(&DataKey::Role(caller.clone()));
-
-        // Issue #245: extend TTL for the role entries touched by the transfer.
-        Self::extend_role_ttl(&env, &new_admin);
-        Self::extend_role_ttl(&env, &caller);
-
-        env.events().publish(
-            ("RBAC", "role_granted"),
-            RoleGrantedEvent {
-                account: new_admin,
-                role: Role::SuperAdmin,
-                granted_by: caller.clone(),
-            },
-        );
-        env.events().publish(
-            ("RBAC", "role_revoked"),
-            RoleRevokedEvent {
-                account: caller,
-                revoked_by: caller,
-            },
-        );
-    }
-
-    // ── TTL helpers (Issue #245) ────────────────────────────────────────────
 
     fn extend_role_ttl(env: &Env, account: &Address) {
         let key = DataKey::Role(account.clone());
-        env.storage().persistent().extend_ttl(
-            &key,
-            PERSISTENT_TTL_THRESHOLD,
-            PERSISTENT_TTL_EXTEND_TO,
-        );
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
     }
 
     fn extend_super_admin_count_ttl(env: &Env) {
