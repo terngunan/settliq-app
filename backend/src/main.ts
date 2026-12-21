@@ -13,7 +13,7 @@ async function bootstrap() {
   // and prevent internal stack traces or database details from reaching clients.
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  app.setGlobalPrefix('api/v1');
+  app.setGlobalPrefix('api/v1', { exclude: ['metrics'] });
   app.useGlobalInterceptors(new ClassSerializerInterceptor(app.get(Reflector)));
 
   configureCors(app);
