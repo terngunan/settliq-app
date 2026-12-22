@@ -316,3 +316,93 @@ fn test_repeated_same_role_grant_is_distinguishable_from_reassignment() {
     assert_eq!(prev, Some(Role::ReadOnly));
     assert_eq!(curr, Some(Role::ReadOnly));
 }
+
+// ── permission matrix cross-check (#407) ──────────────────────────────────────
+
+#[test]
+fn test_permission_matrix_across_all_roles() {
+    struct PolicyRow {
+        role: Option<Role>,
+        allow_operations: bool,
+        allow_compliance: bool,
+        allow_role_admin: bool,
+    }
+
+    let matrix = [
+        PolicyRow {
+            role: None,
+            allow_operations: false,
+            allow_compliance: false,
+            allow_role_admin: false,
+        },
+        PolicyRow {
+            role: Some(Role::ReadOnly),
+            allow_operations: false,
+            allow_compliance: false,
+            allow_role_admin: false,
+        },
+        PolicyRow {
+            role: Some(Role::ComplianceAdmin),
+            allow_operations: false,
+            allow_compliance: true,
+            allow_role_admin: false,
+        },
+        PolicyRow {
+            role: Some(Role::OperationsAdmin),
+            allow_operations: true,
+            allow_compliance: false,
+            allow_role_admin: false,
+        },
+        PolicyRow {
+            role: Some(Role::SuperAdmin),
+            allow_operations: true,
+            allow_compliance: true,
+            allow_role_admin: true,
+        },
+    ];
+
+    for row in matrix {
+        let (env, client, super_admin) = setup_env();
+        let actor = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        if let Some(ref role) = row.role {
+            client.grant_role(&super_admin, &actor, role);
+        }
+
+        // Operations
+        assert_eq!(
+            client.try_execute_operations_task(&actor).is_ok(),
+            row.allow_operations,
+            "operations mismatch for role {:?}",
+            row.role
+        );
+
+        // Compliance
+        assert_eq!(
+            client.try_execute_compliance_task(&actor).is_ok(),
+            row.allow_compliance,
+            "compliance mismatch for role {:?}",
+            row.role
+        );
+
+        // Role administration (grant_role & revoke_role)
+        assert_eq!(
+            client
+                .try_grant_role(&actor, &target, &Role::ReadOnly)
+                .is_ok(),
+            row.allow_role_admin,
+            "grant_role mismatch for role {:?}",
+            row.role
+        );
+        if !row.allow_role_admin {
+            client.grant_role(&super_admin, &target, &Role::ReadOnly);
+        }
+        assert_eq!(
+            client.try_revoke_role(&actor, &target).is_ok(),
+            row.allow_role_admin,
+            "revoke_role mismatch for role {:?}",
+            row.role
+        );
+    }
+}
