@@ -9,8 +9,9 @@ use soroban_sdk::{
 
 use crate::{
     AdminTransferredEvent, DataKey, SettlementAsset, SettlementLedgerContract,
-    SettlementLedgerContractClient, SettlementRecord, SettlementVoidedEvent, DEFAULT_ASSET_CODE,
-    DEFAULT_ASSET_DECIMALS, SCHEMA_VERSION_CANONICAL, SCHEMA_VERSION_EXPLICIT_ASSET,
+    SettlementLedgerContractClient, SettlementRecord, SettlementRecordedEvent,
+    SettlementVoidedEvent, DEFAULT_ASSET_CODE, DEFAULT_ASSET_DECIMALS, SCHEMA_VERSION_CANONICAL,
+    SCHEMA_VERSION_EXPLICIT_ASSET,
 };
 
 fn pid(env: &Env, seed: u8) -> BytesN<32> {
@@ -503,4 +504,171 @@ fn test_record_settlement_with_excessive_decimals_panics() {
         &String::from_str(&env, "USDC"),
         &19u32,
     );
+}
+
+// ── overflow handling in amount validation (#408) ────────────────────────────
+
+#[test]
+fn test_near_limit_valid_sum_records_correctly() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    let id = pid(&env, 80);
+
+    let amount = i128::MAX;
+    let fee = 1_000i128;
+    let net = i128::MAX - fee;
+
+    client.record_settlement(
+        &admin,
+        &id,
+        &merchant,
+        &amount,
+        &fee,
+        &net,
+        &1_700_000_000u64,
+        &fiat_ref(&env, "NEAR-LIMIT-OK"),
+    );
+
+    let r = client.get_settlement(&id);
+    assert_eq!(r.amount, amount);
+    assert_eq!(r.fee, fee);
+    assert_eq!(r.net, net);
+    assert_eq!(client.get_total_settlement_count(), 1);
+    assert_eq!(client.get_merchant_settlement_count(&merchant), 1);
+}
+
+#[test]
+fn test_overflowing_invalid_sum_leaves_counts_and_records_unchanged() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+
+    let bad_id_1 = pid(&env, 81);
+    let res1 = client.try_record_settlement(
+        &admin,
+        &bad_id_1,
+        &merchant,
+        &100,
+        &i128::MAX,
+        &1,
+        &1_700_000_000u64,
+        &fiat_ref(&env, "OVERFLOW-1"),
+    );
+    assert!(res1.is_err());
+
+    let bad_id_2 = pid(&env, 82);
+    let half_plus_one = (i128::MAX / 2) + 1;
+    let res2 = client.try_record_settlement(
+        &admin,
+        &bad_id_2,
+        &merchant,
+        &1_000,
+        &half_plus_one,
+        &half_plus_one,
+        &1_700_000_000u64,
+        &fiat_ref(&env, "OVERFLOW-2"),
+    );
+    assert!(res2.is_err());
+
+    assert_eq!(client.get_total_settlement_count(), 0);
+    assert_eq!(client.get_merchant_settlement_count(&merchant), 0);
+    assert!(client.try_get_settlement(&bad_id_1).is_err());
+    assert!(client.try_get_settlement(&bad_id_2).is_err());
+}
+
+// ── business settlement time in recorded event (#409) ────────────────────────
+
+#[test]
+fn test_settlement_recorded_event_carries_same_ledger_timestamp() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    let id = pid(&env, 83);
+    let ledger_time = env.ledger().timestamp();
+
+    client.record_settlement(
+        &admin,
+        &id,
+        &merchant,
+        &10_000,
+        &250,
+        &9_750,
+        &ledger_time,
+        &fiat_ref(&env, "SAME-LEDGER-TIME"),
+    );
+
+    let expected = SettlementRecordedEvent {
+        payment_id: id,
+        merchant,
+        amount: 10_000,
+        fee: 250,
+        net: 9_750,
+        fiat_ref: fiat_ref(&env, "SAME-LEDGER-TIME"),
+        timestamp: ledger_time,
+    };
+
+    let expected_topics = vec![
+        &env,
+        String::from_str(&env, "SETTLEMENT_LEDGER"),
+        String::from_str(&env, "settlement_recorded"),
+    ]
+    .to_xdr(&env);
+    let expected_data = expected.to_xdr(&env);
+    let events = env.events().all();
+    let found = events.iter().any(|(contract, topics, data)| {
+        contract == client.address
+            && topics.to_xdr(&env) == expected_topics
+            && data.to_xdr(&env) == expected_data
+    });
+    assert!(
+        found,
+        "SettlementRecordedEvent with same-ledger timestamp not emitted"
+    );
+}
+
+#[test]
+fn test_settlement_recorded_event_carries_backdated_business_timestamp() {
+    let (env, admin, client) = setup();
+    let merchant = Address::generate(&env);
+    let id = pid(&env, 84);
+    let ledger_time = env.ledger().timestamp();
+    let backdated_time = ledger_time - 86_400; // 1 day earlier
+
+    client.record_settlement(
+        &admin,
+        &id,
+        &merchant,
+        &20_000,
+        &500,
+        &19_500,
+        &backdated_time,
+        &fiat_ref(&env, "BACKDATED-TIME"),
+    );
+
+    let expected = SettlementRecordedEvent {
+        payment_id: id,
+        merchant,
+        amount: 20_000,
+        fee: 500,
+        net: 19_500,
+        fiat_ref: fiat_ref(&env, "BACKDATED-TIME"),
+        timestamp: backdated_time,
+    };
+
+    let expected_topics = vec![
+        &env,
+        String::from_str(&env, "SETTLEMENT_LEDGER"),
+        String::from_str(&env, "settlement_recorded"),
+    ]
+    .to_xdr(&env);
+    let expected_data = expected.to_xdr(&env);
+    let events = env.events().all();
+    let found = events.iter().any(|(contract, topics, data)| {
+        contract == client.address
+            && topics.to_xdr(&env) == expected_topics
+            && data.to_xdr(&env) == expected_data
+    });
+    assert!(
+        found,
+        "SettlementRecordedEvent with backdated timestamp not emitted"
+    );
+    assert_ne!(backdated_time, ledger_time);
 }

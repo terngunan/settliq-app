@@ -270,6 +270,16 @@ impl RbacAccessContract {
         Self::require_role(&env, &caller, Role::OperationsAdmin);
     }
 
+    /// Sensitive operation requiring `ComplianceAdmin` (or `SuperAdmin`).
+    ///
+    /// Reference implementation of the role-gating pattern for compliance
+    /// workflows: enforces `require_auth()` plus the required role and
+    /// performs no business logic.
+    pub fn execute_compliance_task(env: Env, caller: Address) {
+        caller.require_auth();
+        Self::require_role(&env, &caller, Role::ComplianceAdmin);
+    }
+
     // ── Internal helpers ────────────────────────────────────────────────────
 
     fn require_role(env: &Env, account: &Address, required: Role) {

@@ -242,6 +242,18 @@
         animation: none;
       }
     }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
   </style>
 </head>
 <body>
@@ -249,10 +261,18 @@
     <header>
       <h1 class="logo">Sett<span>liq</span> Status</h1>
       <div id="overall-badge" class="overall-badge loading">
-        <span class="dot pulse"></span>
+        <span class="dot pulse" aria-hidden="true"></span>
         <span id="overall-text">Checking…</span>
       </div>
     </header>
+
+    <div
+      id="status-announcer"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
 
     <div id="incident-banner" class="incident-banner">
       <h3>⚠️ Active Incident</h3>
@@ -261,7 +281,7 @@
 
     <h2 class="section-title">Components</h2>
 
-    <div class="components-card" id="components-card">
+    <div class="components-card" id="components-card" role="region" aria-label="Service components">
       <!-- Skeleton rows while loading -->
       <div class="component-row">
         <div><div class="skeleton" style="width:140px"></div></div>

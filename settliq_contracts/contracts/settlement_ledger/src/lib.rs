@@ -123,6 +123,7 @@ struct SettlementRecordedEvent {
     fee: i128,
     net: i128,
     fiat_ref: String,
+    timestamp: u64,
 }
 
 #[contracttype]
@@ -456,7 +457,10 @@ impl SettlementLedgerContract {
         assert!(amount > 0, "amount must be > 0");
         assert!(fee >= 0, "fee must be >= 0");
         assert!(net >= 0, "net must be >= 0");
-        assert!(fee + net == amount, "fee + net must equal amount");
+        assert!(
+            fee.checked_add(net) == Some(amount),
+            "fee + net must equal amount"
+        );
 
         // Validate fiat_ref length (issue #292)
         assert!(fiat_ref.len() > 0, "fiat_ref must not be empty");
@@ -547,6 +551,7 @@ impl SettlementLedgerContract {
                 fee,
                 net,
                 fiat_ref,
+                timestamp,
             },
         );
     }
