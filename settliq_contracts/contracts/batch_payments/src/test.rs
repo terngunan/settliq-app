@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, testutils::Events, Address, BytesN, Env, String};
+use soroban_sdk::{
+    testutils::Address as _, testutils::Events, Address, Env, IntoVal, String, Symbol, TryFromVal,
+};
 
 fn make_payment(env: &Env, amount: i128, memo: &str) -> PaymentInput {
     PaymentInput {
@@ -9,6 +11,18 @@ fn make_payment(env: &Env, amount: i128, memo: &str) -> PaymentInput {
         memo: String::from_str(env, memo),
         customer: None,
     }
+}
+
+fn batch_summaries(env: &Env) -> soroban_sdk::Vec<BatchCreatedEvent> {
+    let topic: soroban_sdk::Vec<soroban_sdk::Val> =
+        (Symbol::new(env, "BATCH"), Symbol::new(env, "batch_created")).into_val(env);
+    let mut summaries = soroban_sdk::vec![env];
+    for event in env.events().all().iter() {
+        if event.1 == topic {
+            summaries.push_back(BatchCreatedEvent::try_from_val(env, &event.2).unwrap());
+        }
+    }
+    summaries
 }
 
 fn deploy_and_init(
@@ -146,9 +160,44 @@ fn test_payment_created_events_emitted() {
     let ids = client.create_batch(&merchant, &req(&env, 7), &payments);
     assert_eq!(ids.len(), 3);
 
-    // Verify three PaymentCreated events were emitted
     let events = env.events().all();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 4);
+}
+
+#[test]
+fn test_indexer_reconstructs_two_batches_with_stable_order() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 10_000);
+
+    let merchant = Address::generate(&env);
+    let payments = soroban_sdk::vec![
+        &env,
+        make_payment(&env, 100, "same"),
+        make_payment(&env, 100, "same"),
+        make_payment(&env, 100, "same"),
+    ];
+
+    let first_ids = client.create_batch(&merchant, &payments);
+    let first_summaries = batch_summaries(&env);
+    let second_ids = client.create_batch(&merchant, &payments);
+    let second_summaries = batch_summaries(&env);
+
+    assert_eq!(first_summaries.len(), 1);
+    assert_eq!(second_summaries.len(), 1);
+    let first = first_summaries.get(0).unwrap();
+    let second = second_summaries.get(0).unwrap();
+    assert_ne!(first.batch_id, second.batch_id);
+    assert_eq!(first.merchant, merchant);
+    assert_eq!(second.merchant, merchant);
+    assert_eq!(first.count, 3);
+    assert_eq!(second.count, 3);
+    assert_eq!(first.payment_ids, first_ids);
+    assert_eq!(second.payment_ids, second_ids);
+
+    for id in first.payment_ids.iter() {
+        assert!(!second.payment_ids.contains(&id));
+    }
 }
 
 #[test]
@@ -274,7 +323,7 @@ fn test_admin_can_update_limits_without_redeploy() {
     let merchant = Address::generate(&env);
     let payments = soroban_sdk::vec![&env, make_payment(&env, 5_000, "above-old-max")];
     // Above the original max, so this must revert before the limit update.
-    let result = client.try_create_batch(&merchant, &req(&env, 13), &payments);
+    let result = client.try_create_batch(&merchant, &payments);
     assert!(result.is_err());
 
     client.set_limits(&10, &10_000);
@@ -300,6 +349,8 @@ fn test_transfer_admin_updates_admin_and_emits_event() {
     let new_admin = Address::generate(&env);
     client.transfer_admin(&admin, &new_admin);
 
+    let events = env.events().all();
+    assert_eq!(events.len(), 1);
     assert_eq!(client.get_admin(), new_admin);
 }
 

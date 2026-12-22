@@ -3,8 +3,8 @@
 mod test;
 
 use soroban_sdk::{
-    contract, contractclient, contractimpl, contracttype, vec, xdr::ToXdr, Address, Bytes, BytesN, Env,
-    String, Vec,
+    contract, contractclient, contractimpl, contracttype, vec, xdr::ToXdr, Address, Bytes, BytesN,
+    Env, String, Vec,
 };
 
 const DEFAULT_MAX_BATCH_SIZE: u32 = 20;
@@ -53,12 +53,12 @@ pub struct PaymentRecord {
     pub customer: Option<Address>,
 }
 
-/// Stored result for a merchant-scoped batch request identity.
-/// `payload_hash` binds the request ID to the exact batch contents.
 #[contracttype]
-#[derive(Clone, Debug)]
-pub struct BatchRequestRecord {
-    pub payload_hash: BytesN<32>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchCreatedEvent {
+    pub batch_id: BytesN<32>,
+    pub merchant: Address,
+    pub count: u32,
     pub payment_ids: Vec<BytesN<32>>,
 }
 
@@ -86,9 +86,15 @@ impl BatchPaymentContract {
         }
 
         env.storage().instance().set(&DataKey::Admin, &admin);
-        env.storage().instance().set(&DataKey::MinAmount, &min_amount);
-        env.storage().instance().set(&DataKey::MaxAmount, &max_amount);
-        env.storage().instance().set(&DataKey::MaxBatchSize, &DEFAULT_MAX_BATCH_SIZE);
+        env.storage()
+            .instance()
+            .set(&DataKey::MinAmount, &min_amount);
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxAmount, &max_amount);
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxBatchSize, &DEFAULT_MAX_BATCH_SIZE);
         env.storage().instance().set(&DataKey::Counter, &0u64);
     }
 
@@ -118,7 +124,10 @@ impl BatchPaymentContract {
 
         env.storage().instance().set(&DataKey::Admin, &new_admin);
         env.events().publish(
-            (soroban_sdk::Symbol::new(&env, "BATCH"), soroban_sdk::Symbol::new(&env, "admin_transferred")),
+            (
+                soroban_sdk::Symbol::new(&env, "BATCH"),
+                soroban_sdk::Symbol::new(&env, "admin_transferred"),
+            ),
             (caller, new_admin),
         );
     }
@@ -139,8 +148,12 @@ impl BatchPaymentContract {
             .unwrap_or_else(|| panic!("contract not initialized"));
         admin.require_auth();
 
-        env.storage().instance().set(&DataKey::MinAmount, &min_amount);
-        env.storage().instance().set(&DataKey::MaxAmount, &max_amount);
+        env.storage()
+            .instance()
+            .set(&DataKey::MinAmount, &min_amount);
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxAmount, &max_amount);
         env.events().publish(
             (soroban_sdk::Symbol::new(&env, "LimitsUpdated"),),
             (min_amount, max_amount),
@@ -160,7 +173,9 @@ impl BatchPaymentContract {
             .unwrap_or_else(|| panic!("contract not initialized"));
         admin.require_auth();
 
-        env.storage().instance().set(&DataKey::MaxBatchSize, &new_max);
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxBatchSize, &new_max);
         env.events().publish(
             (soroban_sdk::Symbol::new(&env, "MaxBatchSizeUpdated"),),
             (new_max,),
@@ -317,17 +332,17 @@ impl BatchPaymentContract {
             let memo = item.memo.clone();
             let customer = item.customer.clone();
             seed_bytes.extend_from_array(&item.amount.to_be_bytes());
-            seed_bytes.append(&memo.clone().to_xdr(&env));
-            seed_bytes.append(&customer.clone().to_xdr(&env));
+            seed_bytes.append(&item.memo.clone().to_xdr(&env));
+            seed_bytes.append(&item.customer.clone().to_xdr(&env));
 
             let id_bytes: BytesN<32> = env.crypto().sha256(&seed_bytes).into();
 
             let record = PaymentRecord {
                 id: id_bytes.clone(),
                 amount: item.amount,
-                memo,
+                memo: item.memo.clone(),
                 merchant: merchant.clone(),
-                customer,
+                customer: item.customer.clone(),
             };
             env.storage()
                 .persistent()
@@ -335,18 +350,34 @@ impl BatchPaymentContract {
 
             payment_ids.push_back(id_bytes.clone());
 
+            // Emit PaymentCreated event — one per batch entry.
             env.events().publish(
-                (soroban_sdk::Symbol::new(&env, "BATCH"), soroban_sdk::Symbol::new(&env, "payment_created")),
+                (
+                    soroban_sdk::Symbol::new(&env, "BATCH"),
+                    soroban_sdk::Symbol::new(&env, "payment_created"),
+                ),
                 (id_bytes, merchant.clone(), item.amount),
             );
         }
 
         counter += count as u64;
         env.storage().instance().set(&DataKey::Counter, &counter);
-        env.storage().persistent().set(
-            &request_key,
-            &BatchRequestRecord {
-                payload_hash,
+
+        let mut batch_seed = Bytes::new(&env);
+        batch_seed.extend_from_array(&(env.ledger().sequence() as u64).to_be_bytes());
+        batch_seed.append(&merchant.clone().to_xdr(&env));
+        batch_seed.extend_from_array(&counter.to_be_bytes());
+        batch_seed.extend_from_array(&(count as u64).to_be_bytes());
+        let batch_id: BytesN<32> = env.crypto().sha256(&batch_seed).into();
+        env.events().publish(
+            (
+                soroban_sdk::Symbol::new(&env, "BATCH"),
+                soroban_sdk::Symbol::new(&env, "batch_created"),
+            ),
+            BatchCreatedEvent {
+                batch_id,
+                merchant,
+                count,
                 payment_ids: payment_ids.clone(),
             },
         );
@@ -354,24 +385,7 @@ impl BatchPaymentContract {
         payment_ids
     }
 
-    fn payload_hash(env: &Env, merchant: &Address, payments: &Vec<PaymentInput>) -> BytesN<32> {
-        let mut bytes = Bytes::new(env);
-        bytes.append(&merchant.clone().to_xdr(env));
-        bytes.extend_from_array(&payments.len().to_be_bytes());
-        for i in 0..payments.len() {
-            let item = payments.get(i).unwrap();
-            bytes.extend_from_array(&item.amount.to_be_bytes());
-            bytes.append(&item.memo.to_xdr(env));
-            bytes.append(&item.customer.to_xdr(env));
-        }
-        env.crypto().sha256(&bytes).into()
-    }
-
     /// Admin: set or clear the optional MerchantRegistry contract address.
-    ///
-    /// Passing `Some(address)` enables merchant-approval gating in `create_batch`:
-    /// every merchant is checked against `MerchantRegistryClient::is_approved`
-    /// before the batch is processed.
     pub fn set_registry(env: Env, registry: Option<Address>) {
         let admin: Address = env
             .storage()
@@ -380,26 +394,26 @@ impl BatchPaymentContract {
             .unwrap_or_else(|| panic!("contract not initialized"));
         admin.require_auth();
 
-        let event_registry = registry.clone();
-        match registry {
+        match &registry {
             Some(addr) => env
                 .storage()
                 .instance()
-                .set(&DataKey::RegistryContract, &addr),
+                .set(&DataKey::RegistryContract, addr),
             None => env.storage().instance().remove(&DataKey::RegistryContract),
         }
 
         env.events().publish(
-            (soroban_sdk::Symbol::new(&env, "BATCH"), soroban_sdk::Symbol::new(&env, "registry_updated")),
-            (event_registry,),
+            (
+                soroban_sdk::Symbol::new(&env, "BATCH"),
+                soroban_sdk::Symbol::new(&env, "registry_updated"),
+            ),
+            (registry,),
         );
     }
 
     /// Return the configured MerchantRegistry address, if any.
     pub fn get_registry(env: Env) -> Option<Address> {
-        env.storage()
-            .instance()
-            .get(&DataKey::RegistryContract)
+        env.storage().instance().get(&DataKey::RegistryContract)
     }
 
     /// Return the configured minimum payment amount.
@@ -419,16 +433,15 @@ impl BatchPaymentContract {
     }
 
     /// Return the configured maximum batch size.
-    pub fn max_batch_size(env: Env) -> u32 {
+    pub fn get_max_batch_size(env: Env) -> u32 {
         env.storage()
             .instance()
             .get(&DataKey::MaxBatchSize)
             .unwrap_or(DEFAULT_MAX_BATCH_SIZE)
     }
 
-    /// Alias for `max_batch_size`.
-    pub fn get_max_batch_size(env: Env) -> u32 {
-        Self::max_batch_size(env)
+    pub fn max_batch_size(env: Env) -> u32 {
+        Self::get_max_batch_size(env)
     }
 
     /// Return the total number of payments created so far.
@@ -441,8 +454,6 @@ impl BatchPaymentContract {
 
     /// Look up a single payment record by its ID.
     pub fn get_payment(env: Env, id: BytesN<32>) -> Option<PaymentRecord> {
-        env.storage()
-            .persistent()
-            .get(&DataKey::Payment(id))
+        env.storage().persistent().get(&DataKey::Payment(id))
     }
 }
