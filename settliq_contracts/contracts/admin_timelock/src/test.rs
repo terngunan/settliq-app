@@ -23,9 +23,7 @@ mod integration {
         Address, Bytes, Env, String,
     };
 
-    soroban_sdk::contractimport!(
-        file = "../../target/wasm32v1-none/release/multisig_admin.wasm"
-    );
+    soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/multisig_admin.wasm");
     // ↑ Import compiled multisig_admin WASM for cross-contract registration.
     //   Run `stellar contract build` in settliq_contracts before `cargo test`.
     type MultisigClient<'a> = Client<'a>;
@@ -268,7 +266,7 @@ fn test_propose_rotate_admin_does_not_take_effect_immediately() {
 }
 
 #[test]
-#[should_panic(expected = "Delay period has not elapsed")]
+#[should_panic(expected = "Admin rotation delay has not elapsed")]
 fn test_accept_rotate_admin_rejected_before_delay() {
     let (env, client, old_admin) = setup();
     let new_admin = Address::generate(&env);
@@ -277,7 +275,7 @@ fn test_accept_rotate_admin_rejected_before_delay() {
 
     // Advance only half the delay — not enough.
     env.ledger().set_sequence_number(100 + VALID_DELAY / 2);
-    client.accept_rotate_admin(&old_admin);
+    client.accept_rotate_admin(&new_admin);
 }
 
 #[test]
@@ -288,7 +286,7 @@ fn test_accept_rotate_admin_succeeds_after_delay() {
     client.propose_rotate_admin(&old_admin, &new_admin, &VALID_DELAY);
 
     env.ledger().set_sequence_number(100 + VALID_DELAY);
-    client.accept_rotate_admin(&old_admin);
+    client.accept_rotate_admin(&new_admin);
 
     assert_eq!(client.get_admin(), new_admin);
     // Pending state is cleared.
@@ -303,7 +301,7 @@ fn test_old_admin_cannot_act_after_rotation() {
 
     client.propose_rotate_admin(&old_admin, &new_admin, &VALID_DELAY);
     env.ledger().set_sequence_number(100 + VALID_DELAY);
-    client.accept_rotate_admin(&old_admin);
+    client.accept_rotate_admin(&new_admin);
 
     // old admin is no longer admin.
     client.schedule_change(&old_admin, &param(&env), &value(&env), &VALID_DELAY);
@@ -316,7 +314,7 @@ fn test_new_admin_can_schedule_after_rotation() {
 
     client.propose_rotate_admin(&old_admin, &new_admin, &VALID_DELAY);
     env.ledger().set_sequence_number(100 + VALID_DELAY);
-    client.accept_rotate_admin(&old_admin);
+    client.accept_rotate_admin(&new_admin);
 
     // New admin starts fresh; schedule from the new ledger height.
     let id = client.schedule_change(&new_admin, &param(&env), &value(&env), &VALID_DELAY);
@@ -497,4 +495,131 @@ fn test_prune_change_unauthorized() {
 
     let attacker = Address::generate(&env);
     client.prune_change(&attacker, &id);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #425 — replacement semantics for pending admin rotations
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_consecutive_admin_rotation_proposals_emit_superseded_and_only_latest_is_acceptable() {
+    use soroban_sdk::{testutils::Events, TryFromVal};
+
+    let (env, client, old_admin) = setup();
+    let candidate_1 = Address::generate(&env);
+    let candidate_2 = Address::generate(&env);
+
+    client.propose_rotate_admin(&old_admin, &candidate_1, &VALID_DELAY);
+    let first = client.get_pending_admin_rotation().unwrap();
+    assert_eq!(first.proposal_id, 1);
+    assert_eq!(first.pending_admin, candidate_1);
+    assert_eq!(first.execute_after, 100 + VALID_DELAY);
+
+    // Propose a replacement at a later ledger before candidate_1 accepts.
+    env.ledger().set_sequence_number(110);
+    client.propose_rotate_admin(&old_admin, &candidate_2, &VALID_DELAY);
+    let events = env.events().all();
+
+    let second = client.get_pending_admin_rotation().unwrap();
+    assert_eq!(second.proposal_id, 2);
+    assert_eq!(second.pending_admin, candidate_2);
+    assert_eq!(second.execute_after, 110 + VALID_DELAY);
+    assert_eq!(client.get_pending_admin(), Some(candidate_2.clone()));
+
+    // Verify an explicit admin_rotation_superseded event was emitted.
+    let superseded_found = events.iter().any(|(_contract, _topics, data)| {
+        if let Ok(evt) = AdminRotationSupersededEvent::try_from_val(&env, &data) {
+            evt.superseded_proposal_id == 1
+                && evt.superseded_admin == candidate_1
+                && evt.superseded_execute_after == 100 + VALID_DELAY
+                && evt.new_proposal_id == 2
+                && evt.new_pending_admin == candidate_2
+                && evt.new_execute_after == 110 + VALID_DELAY
+        } else {
+            false
+        }
+    });
+    assert!(superseded_found, "expected admin_rotation_superseded event");
+
+    // At candidate_1's original execute_after, neither candidate_1 (superseded)
+    // nor candidate_2 (delay not elapsed) can accept.
+    env.ledger().set_sequence_number(100 + VALID_DELAY);
+    assert!(client.try_accept_rotate_admin(&candidate_1).is_err());
+    assert!(client.try_accept_rotate_admin(&candidate_2).is_err());
+
+    // Once candidate_2's delay elapses, candidate_2 can accept and clears state.
+    env.ledger().set_sequence_number(110 + VALID_DELAY);
+    client.accept_rotate_admin(&candidate_2);
+    assert_eq!(client.get_admin(), candidate_2);
+    assert_eq!(client.get_pending_admin(), None);
+    assert_eq!(client.get_pending_admin_rotation(), None);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #426 — instance-scoped scheduled-change IDs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_two_instances_produce_distinct_first_change_ids() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.min_temp_entry_ttl = 300_000;
+        li.min_persistent_entry_ttl = 300_000;
+        li.max_entry_ttl = 300_000;
+    });
+    env.ledger().set_sequence_number(100);
+
+    let admin = Address::generate(&env);
+    let id_a = env.register(AdminTimelockContract, (&admin,));
+    let id_b = env.register(AdminTimelockContract, (&admin,));
+    let client_a = AdminTimelockContractClient::new(&env, &id_a);
+    let client_b = AdminTimelockContractClient::new(&env, &id_b);
+
+    let change_a = client_a.schedule_change(&admin, &param(&env), &value(&env), &VALID_DELAY);
+    let change_b = client_b.schedule_change(&admin, &param(&env), &value(&env), &VALID_DELAY);
+
+    assert_ne!(change_a, change_b);
+    assert_eq!(client_a.get_change(&change_a).change_id, change_a);
+    assert_eq!(client_b.get_change(&change_b).change_id, change_b);
+}
+
+#[test]
+fn test_legacy_counter_only_change_id_remains_queryable_and_applicable() {
+    let (env, client, admin) = setup();
+
+    // Seed a legacy counter-only ID (sha256(1u64.to_be_bytes())) directly in storage.
+    let mut legacy_seed = Bytes::new(&env);
+    legacy_seed.extend_from_array(&1u64.to_be_bytes());
+    let legacy_id: BytesN<32> = env.crypto().sha256(&legacy_seed).into();
+
+    env.as_contract(&client.address, || {
+        let change = ScheduledChange {
+            change_id: legacy_id.clone(),
+            param: param(&env),
+            value: value(&env),
+            scheduled_at: 100,
+            execute_after: 100 + VALID_DELAY,
+            status: ChangeStatus::Pending,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::Change(legacy_id.clone()), &change);
+        let mut pending: Vec<BytesN<32>> = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingList)
+            .unwrap_or_else(|| Vec::new(&env));
+        pending.push_back(legacy_id.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingList, &pending);
+    });
+
+    assert_eq!(client.get_change(&legacy_id).status, ChangeStatus::Pending);
+    assert!(client.list_pending().contains(&legacy_id));
+
+    env.ledger().set_sequence_number(100 + VALID_DELAY);
+    client.apply_change(&admin, &legacy_id);
+    assert_eq!(client.get_change(&legacy_id).status, ChangeStatus::Applied);
 }

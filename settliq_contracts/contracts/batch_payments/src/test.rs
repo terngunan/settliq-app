@@ -506,3 +506,143 @@ fn test_batch_above_aggregate_limit_leaves_counter_and_events_unchanged() {
     assert_eq!(client.get_payment_count(), count_before);
     assert_eq!(env.events().all().len(), events_before);
 }
+
+// --- Issue #427: resource budget envelope at MAX_BATCH_CEILING (100) ---
+
+#[contract]
+pub struct MockMerchantRegistry;
+
+#[contractimpl]
+impl MockMerchantRegistry {
+    pub fn approve(env: Env, merchant: Address) {
+        env.storage().persistent().set(&merchant, &true);
+    }
+
+    pub fn is_approved(env: Env, merchant: Address) -> bool {
+        env.storage().persistent().get(&merchant).unwrap_or(false)
+    }
+}
+
+// Documented Soroban deployment budget ceilings for a single MAX_BATCH_CEILING (100)
+// `create_batch` invocation (well within Stellar protocol per-tx limits of
+// 100M CPU instructions and 40 MiB memory).
+const DEPLOY_BUDGET_CPU_INSTRUCTIONS: u64 = 50_000_000;
+const DEPLOY_BUDGET_MEM_BYTES: u64 = 16_000_000;
+const DEPLOY_BUDGET_WRITE_ENTRIES: u32 = 120;
+const DEPLOY_BUDGET_READ_BYTES: u32 = 64_000;
+const DEPLOY_BUDGET_WRITE_BYTES: u32 = 64_000;
+
+fn build_ceiling_batch(env: &Env) -> Vec<PaymentInput> {
+    let customer = Address::generate(env);
+    let mut payments = soroban_sdk::vec![env];
+    for i in 0..MAX_BATCH_CEILING {
+        payments.push_back(PaymentInput {
+            amount: (i as i128 + 1) * 100,
+            memo: String::from_str(env, "settlement-batch-item-ref"),
+            customer: if i % 2 == 0 {
+                Some(customer.clone())
+            } else {
+                None
+            },
+        });
+    }
+    payments
+}
+
+fn assert_and_report_ceiling_budget(env: &Env, label: &str) {
+    extern crate std;
+    let cpu = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem = env.cost_estimate().budget().memory_bytes_cost();
+    let res = env.cost_estimate().resources();
+
+    std::println!(
+        "[batch_payments ceiling={} ({})] cpu={} mem={}B read_entries={} write_entries={} read_bytes={}B write_bytes={}B",
+        MAX_BATCH_CEILING,
+        label,
+        cpu,
+        mem,
+        res.read_entries,
+        res.write_entries,
+        res.read_bytes,
+        res.write_bytes,
+    );
+
+    assert!(
+        cpu <= DEPLOY_BUDGET_CPU_INSTRUCTIONS,
+        "{}: CPU {} exceeded deployment budget {}",
+        label,
+        cpu,
+        DEPLOY_BUDGET_CPU_INSTRUCTIONS
+    );
+    assert!(
+        mem <= DEPLOY_BUDGET_MEM_BYTES,
+        "{}: memory {}B exceeded deployment budget {}B",
+        label,
+        mem,
+        DEPLOY_BUDGET_MEM_BYTES
+    );
+    assert!(
+        res.write_entries <= DEPLOY_BUDGET_WRITE_ENTRIES,
+        "{}: write_entries {} exceeded deployment budget {}",
+        label,
+        res.write_entries,
+        DEPLOY_BUDGET_WRITE_ENTRIES
+    );
+    assert!(
+        res.read_bytes <= DEPLOY_BUDGET_READ_BYTES,
+        "{}: read_bytes {}B exceeded deployment budget {}B",
+        label,
+        res.read_bytes,
+        DEPLOY_BUDGET_READ_BYTES
+    );
+    assert!(
+        res.write_bytes <= DEPLOY_BUDGET_WRITE_BYTES,
+        "{}: write_bytes {}B exceeded deployment budget {}B",
+        label,
+        res.write_bytes,
+        DEPLOY_BUDGET_WRITE_BYTES
+    );
+}
+
+#[test]
+fn test_budget_at_max_batch_ceiling_without_registry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 100_000);
+    client.set_max_batch_size(&MAX_BATCH_CEILING);
+    client.set_max_batch_total(&Some(1_000_000));
+
+    let merchant = Address::generate(&env);
+    let payments = build_ceiling_batch(&env);
+    let request_id = req(&env, 200);
+
+    env.cost_estimate().budget().reset_default();
+    let ids = client.create_batch(&merchant, &request_id, &payments);
+    assert_eq!(ids.len(), MAX_BATCH_CEILING);
+
+    assert_and_report_ceiling_budget(&env, "without_registry");
+}
+
+#[test]
+fn test_budget_at_max_batch_ceiling_with_registry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin) = deploy_and_init(&env, 1, 100_000);
+    client.set_max_batch_size(&MAX_BATCH_CEILING);
+    client.set_max_batch_total(&Some(1_000_000));
+
+    let registry_id = env.register(MockMerchantRegistry, ());
+    let registry_client = MockMerchantRegistryClient::new(&env, &registry_id);
+    let merchant = Address::generate(&env);
+    registry_client.approve(&merchant);
+    client.set_registry(&Some(registry_id));
+
+    let payments = build_ceiling_batch(&env);
+    let request_id = req(&env, 201);
+
+    env.cost_estimate().budget().reset_default();
+    let ids = client.create_batch(&merchant, &request_id, &payments);
+    assert_eq!(ids.len(), MAX_BATCH_CEILING);
+
+    assert_and_report_ceiling_budget(&env, "with_registry");
+}
