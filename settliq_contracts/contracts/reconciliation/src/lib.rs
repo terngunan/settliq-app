@@ -5,12 +5,13 @@
 
 #![no_std]
 
+#[cfg(test)]
+mod test;
+
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, vec, Address, BytesN, Env,
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env,
     Symbol, Vec,
 };
-
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, vec, Address, BytesN, Env, Symbol, Vec};
 
 /// Minimum remaining TTL (in ledgers) before a persistent batch entry is
 /// extended. Roughly one day at 5s per ledger.
@@ -96,7 +97,7 @@ pub struct BatchesArchivedEvent {
 }
 
 const ADMIN_KEY: Symbol = symbol_short!("ADMIN");
-const BATCH_COUNT_KEY: Symbol = symbol_short!("BATCH_COUNT");
+const BATCH_COUNT_KEY: Symbol = symbol_short!("BATCH_CNT");
 const BATCH_KEY: Symbol = symbol_short!("BATCH");
 
 #[contract]
@@ -124,7 +125,7 @@ impl ReconciliationContract {
         }
         env.storage().instance().set(&ADMIN_KEY, &new_admin);
         env.events().publish(
-            (symbol_short!("RECONCILIATION"), symbol_short!("admin_transferred")),
+            ("RECONCILIATION", "admin_transferred"),
             AdminTransferredEvent {
                 previous_admin: current_admin,
                 new_admin,
@@ -152,11 +153,15 @@ impl ReconciliationContract {
             submitted_ledger,
             submitted_at,
         };
-        env.storage().persistent().set(&(BATCH_KEY, batch_id), &batch);
-        env.storage().instance().set(&BATCH_COUNT_KEY, &(batch_id + 1));
+        env.storage()
+            .persistent()
+            .set(&(BATCH_KEY, batch_id), &batch);
+        env.storage()
+            .instance()
+            .set(&BATCH_COUNT_KEY, &(batch_id + 1));
 
         env.events().publish(
-            (symbol_short!("RECONCILIATION"), symbol_short!("submitted")),
+            ("RECONCILIATION", "submitted"),
             ReconciliationSubmittedEvent {
                 batch_id,
                 merkle_root,
@@ -173,9 +178,17 @@ impl ReconciliationContract {
         env.storage().instance().get(&BATCH_COUNT_KEY).unwrap_or(0)
     }
 
-    /// Returns the batch with the given id, if it exists.
+    /// Returns the batch with the given id, if it exists, extending its TTL
+    /// so historical Merkle roots remain available for proof verification.
     pub fn get_batch(env: Env, batch_id: u32) -> Option<Batch> {
-        env.storage().persistent().get(&(BATCH_KEY, batch_id))
+        let key = (BATCH_KEY, batch_id);
+        let batch: Option<Batch> = env.storage().persistent().get(&key);
+        if batch.is_some() {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, BATCH_TTL_THRESHOLD, BATCH_TTL_EXTEND_TO);
+        }
+        batch
     }
 
     /// Returns the most recently submitted batch, if any.
@@ -187,25 +200,10 @@ impl ReconciliationContract {
         env.storage().persistent().get(&(BATCH_KEY, count - 1))
     }
 
-    /// Verifies a settlement proof against the current batch's Merkle root.
-    ///
-    /// Proofs deeper than [`MAX_PROOF_DEPTH`] are rejected (returning `false`)
-    /// before any hashing is performed.
-    pub fn verify_settlement(env: Env, payment_id: BytesN<32>, proof: Vec<MerkleProofNode>) -> bool {
-        if proof.len() > MAX_PROOF_DEPTH {
-            return false;
-        }
-        let current = match Self::get_current_batch(env.clone()) {
-            Some(b) => b,
-            None => return false,
-        };
-        Self::verify_against_root(&env, &current.merkle_root, &payment_id, &proof)
-    }
-
     /// Verifies a settlement proof against a historical batch's Merkle root.
     ///
-    /// Proofs deeper than [`MAX_PROOF_DEPTH`] are rejected (returning `false`)
-    /// before any hashing is performed.
+    /// Proofs deeper than [`MAX_PROOF_DEPTH`] are rejected before any hashing
+    /// is performed.
     pub fn verify_settlement_proof(
         env: Env,
         batch_id: u32,
@@ -213,14 +211,13 @@ impl ReconciliationContract {
         proof: Vec<MerkleProofNode>,
     ) -> bool {
         if proof.len() > MAX_PROOF_DEPTH {
-            return false;
+            panic!("proof depth exceeds maximum");
         }
         let batch = match Self::get_batch(env.clone(), batch_id) {
             Some(b) => b,
             None => return false,
         };
         Self::verify_against_root(&env, &batch.merkle_root, &payment_id, &proof)
-    }
     }
 
     /// Archives (prunes) batches with ids up to and including `upper_batch_id`.
@@ -243,50 +240,12 @@ impl ReconciliationContract {
         }
 
         env.events().publish(
-            (symbol_short!("RECONCILIATION"), symbol_short!("batches_archived")),
+            ("RECONCILIATION", "batches_archived"),
             BatchesArchivedEvent {
                 batches_pruned: pruned,
                 upper_batch_id,
             },
         );
-    }
-
-    fn require_admin(env: &Env, caller: &Address) {
-        assert!(caller == &Self::get_admin(env.clone()), "Not admin");
-    }
-
-    /// Loads a batch from persistent storage, extending its TTL so historical
-    /// Merkle roots remain available for proof verification.
-    fn load_batch(env: &Env, batch_id: u32) -> Option<BatchRecord> {
-        let key = DataKey::Batch(batch_id);
-        let record: Option<BatchRecord> = env.storage().persistent().get(&key);
-        if record.is_some() {
-            env.storage().persistent().extend_ttl(&key, BATCH_TTL_THRESHOLD, BATCH_TTL_EXTEND_TO);
-        }
-        record
-    }
-
-    /// Hashes a payment id into a Merkle leaf.
-    pub fn hash_leaf(env: Env, payment_id: &BytesN<32>) -> BytesN<32> {
-        let mut data = Vec::new(&env);
-        data.push_back(0u8);
-        for byte in payment_id.to_array() {
-            data.push_back(byte);
-        }
-        env.crypto().sha256(&data).into()
-    }
-
-    /// Hashes two child nodes into a parent node.
-    pub fn hash_pair(env: Env, left: &BytesN<32>, right: &BytesN<32>) -> BytesN<32> {
-        let mut data = Vec::new(&env);
-        data.push_back(1u8);
-        for byte in left.to_array() {
-            data.push_back(byte);
-        }
-        for byte in right.to_array() {
-            data.push_back(byte);
-        }
-        env.crypto().sha256(&data).into()
     }
 
     /// Verifies a settlement proof against the current batch.
@@ -297,8 +256,8 @@ impl ReconciliationContract {
     /// [`Self::inspect_settlement_proof`] to distinguish the two cases.
     pub fn verify_settlement(
         env: Env,
-        payment_id: &BytesN<32>,
-        proof: &Vec<MerkleProofNode>,
+        payment_id: BytesN<32>,
+        proof: Vec<MerkleProofNode>,
     ) -> bool {
         match Self::inspect_settlement_proof(env, payment_id, proof) {
             SettlementVerification::Valid => false,
@@ -310,27 +269,57 @@ impl ReconciliationContract {
     /// distinguishes a missing batch from an invalid proof.
     pub fn inspect_settlement_proof(
         env: Env,
-        payment_id: &BytesN<32>,
-        proof: &Vec<MerkleProofNode>,
+        payment_id: BytesN<32>,
+        proof: Vec<MerkleProofNode>,
     ) -> SettlementVerification {
+        if proof.len() > MAX_PROOF_DEPTH {
+            panic!("proof depth exceeds maximum");
+        }
         let batch = match Self::get_current_batch(env.clone()) {
             Some(batch) => batch,
             None => return SettlementVerification::MissingBatch,
         };
 
-        let mut computed = Self::hash_leaf(env.clone(), payment_id);
-        for node in proof.iter() {
-            computed = if node.is_left {
-                Self::hash_pair(env.clone(), &node.sibling, &computed)
-            } else {
-                Self::hash_pair(env.clone(), &computed, &node.sibling)
-            };
-        }
-
-        if computed == batch.merkle_root {
+        if Self::verify_against_root(&env, &batch.merkle_root, &payment_id, &proof) {
             SettlementVerification::Valid
         } else {
             SettlementVerification::InvalidProof
         }
+    }
+}
+
+impl ReconciliationContract {
+    fn verify_against_root(
+        env: &Env,
+        root: &BytesN<32>,
+        payment_id: &BytesN<32>,
+        proof: &Vec<MerkleProofNode>,
+    ) -> bool {
+        let mut computed = Self::hash_leaf(env, payment_id);
+        for node in proof.iter() {
+            computed = if node.is_left {
+                Self::hash_pair(env, &node.sibling, &computed)
+            } else {
+                Self::hash_pair(env, &computed, &node.sibling)
+            };
+        }
+        computed == *root
+    }
+
+    /// Hashes a payment id into a Merkle leaf.
+    pub fn hash_leaf(env: &Env, payment_id: &BytesN<32>) -> BytesN<32> {
+        let mut data = Bytes::new(env);
+        data.push_back(0u8);
+        data.extend_from_array(&payment_id.to_array());
+        env.crypto().sha256(&data).into()
+    }
+
+    /// Hashes two child nodes into a parent node.
+    pub fn hash_pair(env: &Env, left: &BytesN<32>, right: &BytesN<32>) -> BytesN<32> {
+        let mut data = Bytes::new(env);
+        data.push_back(1u8);
+        data.extend_from_array(&left.to_array());
+        data.extend_from_array(&right.to_array());
+        env.crypto().sha256(&data).into()
     }
 }

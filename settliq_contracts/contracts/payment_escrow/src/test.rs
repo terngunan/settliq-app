@@ -1,6 +1,9 @@
 #![cfg(test)]
 
-use crate::{AssetType, DataKey, PaymentEscrowContract, PaymentEscrowContractClient, PaymentStatus};
+use crate::{
+    AssetType, DataKey, DepositEvent, PaymentEscrowContract, PaymentEscrowContractClient,
+    PaymentStatus,
+};
 use merchant_registry::{MerchantRegistryContract, MerchantRegistryContractClient};
 use soroban_sdk::{
     testutils::{storage::Persistent as _, Address as _, Ledger},
@@ -62,7 +65,9 @@ fn setup_env() -> Setup {
     let usdc = env
         .register_stellar_asset_contract_v2(token_admin.clone())
         .address();
-    let xlm = env.register_stellar_asset_contract_v2(token_admin).address();
+    let xlm = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
 
     let emergency_signer_one = Address::generate(&env);
     let emergency_signer_two = Address::generate(&env);
@@ -129,7 +134,9 @@ fn setup_with_registry() -> (
     let usdc = env
         .register_stellar_asset_contract_v2(token_admin.clone())
         .address();
-    let xlm = env.register_stellar_asset_contract_v2(token_admin).address();
+    let xlm = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
 
     let emergency_signer_one = Address::generate(&env);
     let emergency_signer_two = Address::generate(&env);
@@ -144,7 +151,7 @@ fn setup_with_registry() -> (
 
     let registry_id = env.register(MerchantRegistryContract, (&admin,));
     let registry = MerchantRegistryContractClient::new(&env, &registry_id);
-    registry.register_merchant(&admin, &merchant, &String::from_str(&env, "Merchant"));
+    registry.register_merchant(&merchant, &String::from_str(&env, "Merchant"));
 
     let escrow_id = deploy_escrow(
         &env,
@@ -514,7 +521,11 @@ fn test_release_blocked_while_disputed() {
     let payment_id = make_id(&env, 1);
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 250_000_000i128);
-    client.dispute(&customer, &payment_id, &String::from_str(&env, "hold funds"));
+    client.dispute(
+        &customer,
+        &payment_id,
+        &String::from_str(&env, "hold funds"),
+    );
     client.release(&admin, &payment_id);
 }
 
@@ -524,7 +535,11 @@ fn test_resolve_dispute_to_customer() {
     let payment_id = make_id(&env, 1);
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 250_000_000i128);
-    client.dispute(&merchant, &payment_id, &String::from_str(&env, "chargeback"));
+    client.dispute(
+        &merchant,
+        &payment_id,
+        &String::from_str(&env, "chargeback"),
+    );
     client.resolve_dispute(&admin, &payment_id, &customer);
 
     let payment = client.get_payment(&payment_id);
@@ -544,7 +559,11 @@ fn test_resolve_dispute_to_merchant() {
     let payment_id = make_id(&env, 1);
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 250_000_000i128);
-    client.dispute(&customer, &payment_id, &String::from_str(&env, "investigate"));
+    client.dispute(
+        &customer,
+        &payment_id,
+        &String::from_str(&env, "investigate"),
+    );
     client.resolve_dispute(&admin, &payment_id, &merchant);
 
     let payment = client.get_payment(&payment_id);
@@ -564,7 +583,11 @@ fn test_resolve_dispute_unauthorized() {
     let random = Address::generate(&env);
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 250_000_000i128);
-    client.dispute(&customer, &payment_id, &String::from_str(&env, "investigate"));
+    client.dispute(
+        &customer,
+        &payment_id,
+        &String::from_str(&env, "investigate"),
+    );
     client.resolve_dispute(&random, &payment_id, &merchant);
 }
 
@@ -576,7 +599,11 @@ fn test_resolve_dispute_invalid_winner() {
     let random = Address::generate(&env);
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 250_000_000i128);
-    client.dispute(&merchant, &payment_id, &String::from_str(&env, "investigate"));
+    client.dispute(
+        &merchant,
+        &payment_id,
+        &String::from_str(&env, "investigate"),
+    );
     client.resolve_dispute(&admin, &payment_id, &random);
 }
 
@@ -750,7 +777,13 @@ fn test_emergency_drain_cooldown_prevents_repeated_drain() {
     ) = setup_env();
 
     let payment_id_a = make_id(&env, 53);
-    deposit_default_ttl(&client, &customer, &payment_id_a, &merchant, 100_000_000i128);
+    deposit_default_ttl(
+        &client,
+        &customer,
+        &payment_id_a,
+        &merchant,
+        100_000_000i128,
+    );
     client.emergency_drain(
         &emergency_signer_one,
         &emergency_signer_one,
@@ -765,7 +798,13 @@ fn test_emergency_drain_cooldown_prevents_repeated_drain() {
     client.resume(&admin, &emergency_signer_one, &emergency_signer_two);
 
     let payment_id_b = make_id(&env, 54);
-    deposit_default_ttl(&client, &customer, &payment_id_b, &merchant, 100_000_000i128);
+    deposit_default_ttl(
+        &client,
+        &customer,
+        &payment_id_b,
+        &merchant,
+        100_000_000i128,
+    );
     // This second drain attempt must panic with the cooldown message because
     // the cooldown period has not yet elapsed.
     client.emergency_drain(
@@ -992,11 +1031,7 @@ fn test_resolve_dispute_split_wrong_sum_reverts() {
     let payment_id = make_id(&env, 81);
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 100_000_000i128);
-    client.dispute(
-        &customer,
-        &payment_id,
-        &String::from_str(&env, "dispute"),
-    );
+    client.dispute(&customer, &payment_id, &String::from_str(&env, "dispute"));
 
     // 60 + 30 = 90, not 100 → must panic.
     client.resolve_dispute_split(&admin, &payment_id, &60_000_000i128, &30_000_000i128);
@@ -1010,12 +1045,7 @@ fn test_resolve_dispute_split_requires_disputed_status() {
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 100_000_000i128);
     // No dispute opened — must panic.
-    client.resolve_dispute_split(
-        &admin,
-        &payment_id,
-        &50_000_000i128,
-        &50_000_000i128,
-    );
+    client.resolve_dispute_split(&admin, &payment_id, &50_000_000i128, &50_000_000i128);
 }
 
 #[test]
@@ -1026,11 +1056,7 @@ fn test_resolve_dispute_split_unauthorized() {
     let random = Address::generate(&env);
 
     deposit_default_ttl(&client, &customer, &payment_id, &merchant, 100_000_000i128);
-    client.dispute(
-        &customer,
-        &payment_id,
-        &String::from_str(&env, "dispute"),
-    );
+    client.dispute(&customer, &payment_id, &String::from_str(&env, "dispute"));
     client.resolve_dispute_split(&random, &payment_id, &50_000_000i128, &50_000_000i128);
 }
 
@@ -1051,12 +1077,7 @@ fn test_resolve_dispute_split_after_partial_release() {
     );
 
     // Split the remaining 150_000_000: 90_000_000 to merchant, 60_000_000 to customer.
-    client.resolve_dispute_split(
-        &admin,
-        &payment_id,
-        &90_000_000i128,
-        &60_000_000i128,
-    );
+    client.resolve_dispute_split(&admin, &payment_id, &90_000_000i128, &60_000_000i128);
 
     let payment = client.get_payment(&payment_id);
     assert_eq!(payment.status, PaymentStatus::Released);
@@ -1153,7 +1174,13 @@ fn test_rotate_emergency_signer_rejects_invalid_roster_or_quorum() {
 
     // Non-signer in quorum.
     assert!(client
-        .try_rotate_emergency_signer(&outsider, &outsider, &signer_two, &signer_three, &new_signer)
+        .try_rotate_emergency_signer(
+            &outsider,
+            &outsider,
+            &signer_two,
+            &signer_three,
+            &new_signer
+        )
         .is_err());
     // Duplicate quorum signers.
     assert!(client
@@ -1224,8 +1251,7 @@ fn test_apply_upgrade_emits_applied_event_on_success() {
         // Custom section: contractenvmetav0 (1 + 17 + 12 = 30 bytes payload)
         0x00, 0x1e, 0x11, b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'e', b'n', b'v', b'm',
         b'e', b't', b'a', b'v', b'0', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00,
-        0x00, 0x00,
-        // Custom section: contractmetav0 (1 + 14 = 15 bytes payload)
+        0x00, 0x00, // Custom section: contractmetav0 (1 + 14 = 15 bytes payload)
         0x00, 0x0f, 0x0e, b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'm', b'e', b't', b'a',
         b'v', b'0',
     ];
@@ -1244,7 +1270,9 @@ fn test_apply_upgrade_emits_applied_event_on_success() {
         String::from_str(&env, "upgrade_applied"),
     )
         .into_val(&env);
-    let has_applied = events.iter().any(|(_addr, topics, _data)| topics == expected_topics);
+    let has_applied = events
+        .iter()
+        .any(|(_addr, topics, _data)| topics == expected_topics);
     assert!(has_applied, "expected upgrade_applied event to be emitted");
     let stored_version: u32 = env.as_contract(&contract_id, || {
         env.storage().instance().get(&DataKey::Version).unwrap()
@@ -1279,7 +1307,292 @@ fn test_failed_upgrade_leaves_no_applied_event() {
         String::from_str(&env, "upgrade_applied"),
     )
         .into_val(&env);
-    let has_applied = events.iter().any(|(_addr, topics, _data)| topics == expected_topics);
-    assert!(!has_applied, "failed upgrade must not commit an upgrade_applied event");
+    let has_applied = events
+        .iter()
+        .any(|(_addr, topics, _data)| topics == expected_topics);
+    assert!(
+        !has_applied,
+        "failed upgrade must not commit an upgrade_applied event"
+    );
     assert_eq!(client.get_version(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #391: Default TTL usable by deposit callers
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_deposit_explicit_and_default_ttl_and_future_config_change() {
+    let (env, client, _contract_id, admin, customer, merchant, _usdc, ..) = setup_env();
+    // setup_env sets ledger sequence to 10 and default TTL to 100.
+    let explicit_id = make_id(&env, 191);
+    let default_v1_id = make_id(&env, 192);
+    let default_v2_id = make_id(&env, 193);
+
+    client.deposit(
+        &customer,
+        &explicit_id,
+        &merchant,
+        &100_000_000i128,
+        &150u32,
+        &AssetType::Usdc,
+    );
+    client.deposit_with_default_ttl(
+        &customer,
+        &default_v1_id,
+        &merchant,
+        &100_000_000i128,
+        &AssetType::Usdc,
+    );
+
+    assert_eq!(client.get_expiry(&explicit_id), 160);
+    assert_eq!(client.get_expiry(&default_v1_id), 110);
+
+    // Updating the default TTL must only affect future deposits.
+    client.set_default_ttl_ledgers(&admin, &250u32);
+    assert_eq!(client.get_expiry(&explicit_id), 160);
+    assert_eq!(client.get_expiry(&default_v1_id), 110);
+
+    client.deposit_with_default_ttl(
+        &customer,
+        &default_v2_id,
+        &merchant,
+        &100_000_000i128,
+        &AssetType::Usdc,
+    );
+    assert_eq!(client.get_expiry(&default_v2_id), 260);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #392: Asset identity in deposit events + historical decoder fixture
+// ---------------------------------------------------------------------------
+
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, PartialEq)]
+struct LegacyDepositEventV1 {
+    payment_id: BytesN<32>,
+    customer: Address,
+    merchant: Address,
+    amount: i128,
+    expiry: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct DecodedDepositEvent {
+    payment_id: BytesN<32>,
+    customer: Address,
+    merchant: Address,
+    amount: i128,
+    expiry: u32,
+    asset_type: Option<AssetType>,
+}
+
+fn decode_deposit_event_compat(env: &Env, payload: &soroban_sdk::Val) -> DecodedDepositEvent {
+    use soroban_sdk::{Map, Symbol, TryFromVal, Val};
+
+    let fields: Map<Symbol, Val> =
+        Map::try_from_val(env, payload).expect("deposit event payload must be a Soroban map");
+    if fields.contains_key(Symbol::new(env, "asset_type")) {
+        let v2 = DepositEvent::try_from_val(env, payload).expect("valid v2 DepositEvent");
+        return DecodedDepositEvent {
+            payment_id: v2.payment_id,
+            customer: v2.customer,
+            merchant: v2.merchant,
+            amount: v2.amount,
+            expiry: v2.expiry,
+            asset_type: Some(v2.asset_type),
+        };
+    }
+
+    let v1 = LegacyDepositEventV1::try_from_val(env, payload)
+        .expect("payload must match either v2 or legacy v1 DepositEvent");
+    DecodedDepositEvent {
+        payment_id: v1.payment_id,
+        customer: v1.customer,
+        merchant: v1.merchant,
+        amount: v1.amount,
+        expiry: v1.expiry,
+        asset_type: None,
+    }
+}
+
+#[test]
+fn test_deposit_events_include_asset_for_xlm_and_usdc_and_decode_historical_v1() {
+    use soroban_sdk::{testutils::Events as _, IntoVal, TryFromVal, Val};
+
+    let (env, client, _contract_id, _admin, customer, merchant, _usdc, xlm, ..) = setup_env();
+    token::StellarAssetClient::new(&env, &xlm).mint(&customer, &500_000_000i128);
+
+    let deposit_topic: soroban_sdk::Vec<Val> = (
+        String::from_str(&env, "ESCROW"),
+        String::from_str(&env, "deposit"),
+    )
+        .into_val(&env);
+
+    // 1. USDC deposit emits AssetType::Usdc
+    let usdc_id = make_id(&env, 201);
+    client.deposit(
+        &customer,
+        &usdc_id,
+        &merchant,
+        &120_000_000i128,
+        &DEFAULT_PAYMENT_TTL,
+        &AssetType::Usdc,
+    );
+    let usdc_event = env.events().all().last().unwrap();
+    assert_eq!(usdc_event.1, deposit_topic);
+    let usdc_payload = DepositEvent::try_from_val(&env, &usdc_event.2).unwrap();
+    assert_eq!(usdc_payload.payment_id, usdc_id);
+    assert_eq!(usdc_payload.amount, 120_000_000);
+    assert_eq!(usdc_payload.asset_type, AssetType::Usdc);
+    assert_eq!(
+        decode_deposit_event_compat(&env, &usdc_event.2).asset_type,
+        Some(AssetType::Usdc)
+    );
+
+    // 2. XLM deposit emits AssetType::Xlm
+    let xlm_id = make_id(&env, 202);
+    client.deposit(
+        &customer,
+        &xlm_id,
+        &merchant,
+        &80_000_000i128,
+        &DEFAULT_PAYMENT_TTL,
+        &AssetType::Xlm,
+    );
+    let xlm_event = env.events().all().last().unwrap();
+    assert_eq!(xlm_event.1, deposit_topic);
+    let xlm_payload = DepositEvent::try_from_val(&env, &xlm_event.2).unwrap();
+    assert_eq!(xlm_payload.payment_id, xlm_id);
+    assert_eq!(xlm_payload.amount, 80_000_000);
+    assert_eq!(xlm_payload.asset_type, AssetType::Xlm);
+    assert_eq!(
+        decode_deposit_event_compat(&env, &xlm_event.2).asset_type,
+        Some(AssetType::Xlm)
+    );
+
+    // 3. Historical v1 event payload without asset_type still decodes cleanly
+    let historical_v1_val: Val = LegacyDepositEventV1 {
+        payment_id: make_id(&env, 203),
+        customer: customer.clone(),
+        merchant: merchant.clone(),
+        amount: 50_000_000,
+        expiry: 110,
+    }
+    .into_val(&env);
+    let decoded_v1 = decode_deposit_event_compat(&env, &historical_v1_val);
+    assert_eq!(decoded_v1.amount, 50_000_000);
+    assert_eq!(decoded_v1.asset_type, None);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #394: Separate two-asset emergency drain cooldown accounting
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_emergency_drain_two_asset_incident_and_independent_cooldowns() {
+    let (
+        env,
+        client,
+        contract_id,
+        admin,
+        customer,
+        merchant,
+        usdc,
+        xlm,
+        emergency_signer_one,
+        emergency_signer_two,
+        _emergency_signer_three,
+        emergency_treasury,
+    ) = setup_env();
+
+    token::StellarAssetClient::new(&env, &xlm).mint(&customer, &500_000_000i128);
+
+    // Both USDC and XLM are escrowed in the contract.
+    deposit_default_ttl(
+        &client,
+        &customer,
+        &make_id(&env, 211),
+        &merchant,
+        200_000_000i128,
+    );
+    client.deposit(
+        &customer,
+        &make_id(&env, 212),
+        &merchant,
+        &150_000_000i128,
+        &DEFAULT_PAYMENT_TTL,
+        &AssetType::Xlm,
+    );
+
+    // Step 1: Drain USDC during incident.
+    let drained_usdc = client.emergency_drain(
+        &emergency_signer_one,
+        &emergency_signer_one,
+        &emergency_signer_two,
+        &AssetType::Usdc,
+    );
+    assert_eq!(drained_usdc, 200_000_000);
+
+    // Step 2: Immediately drain XLM in the same ledger — must NOT be blocked by USDC cooldown.
+    let drained_xlm = client.emergency_drain(
+        &emergency_signer_one,
+        &emergency_signer_one,
+        &emergency_signer_two,
+        &AssetType::Xlm,
+    );
+    assert_eq!(drained_xlm, 150_000_000);
+
+    let usdc_client = token::Client::new(&env, &usdc);
+    let xlm_client = token::Client::new(&env, &xlm);
+    assert_eq!(usdc_client.balance(&contract_id), 0);
+    assert_eq!(xlm_client.balance(&contract_id), 0);
+    assert_eq!(usdc_client.balance(&emergency_treasury), 200_000_000);
+    assert_eq!(xlm_client.balance(&emergency_treasury), 150_000_000);
+
+    // Step 3: Resume and re-fund both assets; repeat drains before cooldown must fail per asset.
+    client.resume(&admin, &emergency_signer_one, &emergency_signer_two);
+    token::StellarAssetClient::new(&env, &usdc).mint(&contract_id, &50_000_000i128);
+    token::StellarAssetClient::new(&env, &xlm).mint(&contract_id, &40_000_000i128);
+
+    env.ledger()
+        .set_sequence_number(10 + EMERGENCY_COOLDOWN_LEDGERS - 1);
+    assert!(client
+        .try_emergency_drain(
+            &emergency_signer_one,
+            &emergency_signer_one,
+            &emergency_signer_two,
+            &AssetType::Usdc,
+        )
+        .is_err());
+    assert!(client
+        .try_emergency_drain(
+            &emergency_signer_one,
+            &emergency_signer_one,
+            &emergency_signer_two,
+            &AssetType::Xlm,
+        )
+        .is_err());
+
+    // Step 4: Once cooldown elapses, both assets can be drained again.
+    env.ledger()
+        .set_sequence_number(10 + EMERGENCY_COOLDOWN_LEDGERS);
+    assert_eq!(
+        client.emergency_drain(
+            &emergency_signer_one,
+            &emergency_signer_one,
+            &emergency_signer_two,
+            &AssetType::Usdc,
+        ),
+        50_000_000
+    );
+    assert_eq!(
+        client.emergency_drain(
+            &emergency_signer_one,
+            &emergency_signer_one,
+            &emergency_signer_two,
+            &AssetType::Xlm,
+        ),
+        40_000_000
+    );
 }
