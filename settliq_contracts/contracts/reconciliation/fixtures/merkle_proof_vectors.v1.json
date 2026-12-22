@@ -1,0 +1,159 @@
+{
+  "version": "1.0.0",
+  "hash_algorithm": "sha256",
+  "leaf_prefix_hex": "00",
+  "node_prefix_hex": "01",
+  "trees": [
+    {
+      "name": "two_leaf_tree",
+      "leaf_order": [
+        "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "1414141414141414141414141414141414141414141414141414141414141414"
+      ],
+      "leaf_hashes": [
+        "572383880e23274ccc61701636519d99fed9c46233b0a60559b121d0fca8b5dc",
+        "a8c9930475cda60b819b3e893106083f2928dc3eb38f20e26094e29b1c64d595"
+      ],
+      "expected_root": "85f1f6734f5609ee6016901745583c1ab978df85ded249ed95e8c781483311f7",
+      "cases": [
+        {
+          "name": "valid_left_leaf",
+          "payment_id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "proof": [
+            {
+              "sibling": "a8c9930475cda60b819b3e893106083f2928dc3eb38f20e26094e29b1c64d595",
+              "is_left": false
+            }
+          ],
+          "expected_valid": true
+        },
+        {
+          "name": "valid_right_leaf",
+          "payment_id": "1414141414141414141414141414141414141414141414141414141414141414",
+          "proof": [
+            {
+              "sibling": "572383880e23274ccc61701636519d99fed9c46233b0a60559b121d0fca8b5dc",
+              "is_left": true
+            }
+          ],
+          "expected_valid": true
+        },
+        {
+          "name": "altered_flipped_direction",
+          "payment_id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "proof": [
+            {
+              "sibling": "a8c9930475cda60b819b3e893106083f2928dc3eb38f20e26094e29b1c64d595",
+              "is_left": true
+            }
+          ],
+          "expected_valid": false
+        },
+        {
+          "name": "altered_sibling_hash",
+          "payment_id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "proof": [
+            {
+              "sibling": "57c9930475cda60b819b3e893106083f2928dc3eb38f20e26094e29b1c64d595",
+              "is_left": false
+            }
+          ],
+          "expected_valid": false
+        }
+      ]
+    },
+    {
+      "name": "four_leaf_ordered_tree",
+      "leaf_order": [
+        "0101010101010101010101010101010101010101010101010101010101010101",
+        "0202020202020202020202020202020202020202020202020202020202020202",
+        "0303030303030303030303030303030303030303030303030303030303030303",
+        "0404040404040404040404040404040404040404040404040404040404040404"
+      ],
+      "leaf_hashes": [
+        "dcffe786ded16d283c663846ad0c4ff26558fccde36ca9d30b2ea19eade9fc0e",
+        "cba8c596120bdb69debbd923d92cba948bde7c7d06a465a1bb7d98d3116038fa",
+        "acaa04663a8547a2f70c60cc18f9378796b13c4f9a08f70d6adae662365b30c6",
+        "1da033bf8927ed69376d91533748494f7f5e88c20603dede2afc9bfd43d46f17"
+      ],
+      "expected_root": "3b3c0ce45d11517a54300a196b61497c4165150d72b7782a4548e3984da771b2",
+      "cases": [
+        {
+          "name": "valid_leaf_0",
+          "payment_id": "0101010101010101010101010101010101010101010101010101010101010101",
+          "proof": [
+            {
+              "sibling": "cba8c596120bdb69debbd923d92cba948bde7c7d06a465a1bb7d98d3116038fa",
+              "is_left": false
+            },
+            {
+              "sibling": "67863aa3208102d3a5084f0a23cc6bc72f128adc32b1ba3b953db0b49dac6968",
+              "is_left": false
+            }
+          ],
+          "expected_valid": true
+        },
+        {
+          "name": "valid_leaf_2_mixed_directions",
+          "payment_id": "0303030303030303030303030303030303030303030303030303030303030303",
+          "proof": [
+            {
+              "sibling": "1da033bf8927ed69376d91533748494f7f5e88c20603dede2afc9bfd43d46f17",
+              "is_left": false
+            },
+            {
+              "sibling": "3a066e0f40c6a1981ebfa60d2411625d0517ae22c2fc8c7c1784ff8a75c78565",
+              "is_left": true
+            }
+          ],
+          "expected_valid": true
+        },
+        {
+          "name": "valid_leaf_3",
+          "payment_id": "0404040404040404040404040404040404040404040404040404040404040404",
+          "proof": [
+            {
+              "sibling": "acaa04663a8547a2f70c60cc18f9378796b13c4f9a08f70d6adae662365b30c6",
+              "is_left": true
+            },
+            {
+              "sibling": "3a066e0f40c6a1981ebfa60d2411625d0517ae22c2fc8c7c1784ff8a75c78565",
+              "is_left": true
+            }
+          ],
+          "expected_valid": true
+        },
+        {
+          "name": "altered_swapped_direction_at_root",
+          "payment_id": "0303030303030303030303030303030303030303030303030303030303030303",
+          "proof": [
+            {
+              "sibling": "1da033bf8927ed69376d91533748494f7f5e88c20603dede2afc9bfd43d46f17",
+              "is_left": false
+            },
+            {
+              "sibling": "3a066e0f40c6a1981ebfa60d2411625d0517ae22c2fc8c7c1784ff8a75c78565",
+              "is_left": false
+            }
+          ],
+          "expected_valid": false
+        },
+        {
+          "name": "altered_wrong_payment_id",
+          "payment_id": "9999999999999999999999999999999999999999999999999999999999999999",
+          "proof": [
+            {
+              "sibling": "cba8c596120bdb69debbd923d92cba948bde7c7d06a465a1bb7d98d3116038fa",
+              "is_left": false
+            },
+            {
+              "sibling": "67863aa3208102d3a5084f0a23cc6bc72f128adc32b1ba3b953db0b49dac6968",
+              "is_left": false
+            }
+          ],
+          "expected_valid": false
+        }
+      ]
+    }
+  ]
+}

@@ -469,5 +469,3 @@ fn test_pagination_detects_roster_change_between_pages() {
     assert_eq!(restarted.roster_revision, second.roster_revision);
     assert_eq!(restarted.merchants.len(), 3);
 }
-
-}

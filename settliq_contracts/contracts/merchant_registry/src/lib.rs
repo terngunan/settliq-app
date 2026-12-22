@@ -570,17 +570,4 @@ impl MerchantRegistryContract {
             roster_revision: Self::get_roster_revision(env),
         }
     }
-
-    // ------------------------------------------------------------------
-    // Internal helpers
-    // ------------------------------------------------------------------
-
-    fn require_admin(env: &Env, caller: &Address) {
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .expect("Admin not set");
-        assert!(caller == &admin, "Caller is not admin");
-    }
 }

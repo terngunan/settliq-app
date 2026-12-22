@@ -3,8 +3,7 @@
 mod test;
 
 use soroban_sdk::{
-    contract, contractclient, contractimpl, contracttype, token, Address, BytesN, Env, String,
-    Vec,
+    contract, contractclient, contractimpl, contracttype, token, Address, BytesN, Env, String, Vec,
 };
 
 #[contracttype]
@@ -65,15 +64,18 @@ pub enum DataKey {
     MaxDisputeWindowLedgers,
     MaxTtlLedgers,
     IsPaused,
+    EmergencyLastDrainLedgerByAsset(AssetType),
 }
 
 #[contracttype]
-struct DepositEvent {
-    payment_id: BytesN<32>,
-    customer: Address,
-    merchant: Address,
-    amount: i128,
-    expiry: u32,
+#[derive(Clone, Debug, PartialEq)]
+pub struct DepositEvent {
+    pub payment_id: BytesN<32>,
+    pub customer: Address,
+    pub merchant: Address,
+    pub amount: i128,
+    pub expiry: u32,
+    pub asset_type: AssetType,
 }
 
 #[contracttype]
@@ -174,7 +176,9 @@ impl PaymentEscrowContract {
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::XlmToken, &xlm_token);
-        env.storage().instance().set(&DataKey::UsdcToken, &usdc_token);
+        env.storage()
+            .instance()
+            .set(&DataKey::UsdcToken, &usdc_token);
         env.storage()
             .instance()
             .set(&DataKey::DefaultTtlLedgers, &default_ttl_ledgers);
@@ -189,17 +193,19 @@ impl PaymentEscrowContract {
         env.storage()
             .instance()
             .set(&DataKey::EmergencyTreasury, &emergency_treasury);
-        env.storage()
-            .instance()
-            .set(&DataKey::EmergencyCooldownLedgers, &emergency_cooldown_ledgers);
+        env.storage().instance().set(
+            &DataKey::EmergencyCooldownLedgers,
+            &emergency_cooldown_ledgers,
+        );
         env.storage()
             .instance()
             .set(&DataKey::EmergencyLastDrainLedger, &0u32);
 
         // Initialize the upgrade timelock delay to a safe default.
-        env.storage()
-            .instance()
-            .set(&DataKey::UpgradeDelayLedgers, &DEFAULT_UPGRADE_DELAY_LEDGERS);
+        env.storage().instance().set(
+            &DataKey::UpgradeDelayLedgers,
+            &DEFAULT_UPGRADE_DELAY_LEDGERS,
+        );
 
         // Initialize contract version to 1.
         env.storage().instance().set(&DataKey::Version, &1u32);
@@ -247,8 +253,12 @@ impl PaymentEscrowContract {
             .get(&DataKey::PendingUpgradeHash)
             .unwrap_or_else(|| panic!("No pending upgrade"));
 
-        env.storage().instance().remove(&DataKey::PendingUpgradeHash);
-        env.storage().instance().remove(&DataKey::PendingUpgradeLedger);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingUpgradeHash);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingUpgradeLedger);
 
         env.events().publish(
             ("ESCROW", "upgrade_cancelled"),
@@ -280,12 +290,18 @@ impl PaymentEscrowContract {
             panic!("Upgrade timelock has not elapsed");
         }
 
-        env.storage().instance().remove(&DataKey::PendingUpgradeHash);
-        env.storage().instance().remove(&DataKey::PendingUpgradeLedger);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingUpgradeHash);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingUpgradeLedger);
 
         let version: u32 = env.storage().instance().get(&DataKey::Version).unwrap_or(0);
         let new_version = version + 1;
-        env.storage().instance().set(&DataKey::Version, &new_version);
+        env.storage()
+            .instance()
+            .set(&DataKey::Version, &new_version);
 
         env.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
@@ -306,14 +322,9 @@ impl PaymentEscrowContract {
 
     /// Return the currently pending upgrade hash and its apply ledger, if any.
     pub fn get_pending_upgrade(env: Env) -> Option<(BytesN<32>, u32)> {
-        let hash: Option<BytesN<32>> = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingUpgradeHash);
-        let apply_ledger: Option<u32> = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingUpgradeLedger);
+        let hash: Option<BytesN<32>> = env.storage().instance().get(&DataKey::PendingUpgradeHash);
+        let apply_ledger: Option<u32> =
+            env.storage().instance().get(&DataKey::PendingUpgradeLedger);
         match (hash, apply_ledger) {
             (Some(h), Some(l)) => Some((h, l)),
             _ => None,
@@ -338,7 +349,8 @@ impl PaymentEscrowContract {
         let previous: Option<Address> = env.storage().instance().get(&DataKey::RegistryContract);
         let action = match (&previous, &registry) {
             (_, None) => {
-                let (s1, s2) = removal_signers.expect("Registry removal requires emergency signers");
+                let (s1, s2) =
+                    removal_signers.expect("Registry removal requires emergency signers");
                 if s1 == s2 {
                     panic!("Emergency signers must be distinct");
                 }
@@ -353,8 +365,14 @@ impl PaymentEscrowContract {
                 if reg == &env.current_contract_address() {
                     panic!("Registry cannot be self address");
                 }
-                env.storage().instance().set(&DataKey::RegistryContract, reg);
-                if prev.is_some() { "changed" } else { "set" }
+                env.storage()
+                    .instance()
+                    .set(&DataKey::RegistryContract, reg);
+                if prev.is_some() {
+                    "changed"
+                } else {
+                    "set"
+                }
             }
         };
 
@@ -386,7 +404,10 @@ impl PaymentEscrowContract {
             .set(&DataKey::MaxDisputeWindowLedgers, &value);
         env.events().publish(
             ("CONFIG", "max_dispute_window"),
-            LimitUpdatedEvent { previous, new: value },
+            LimitUpdatedEvent {
+                previous,
+                new: value,
+            },
         );
     }
 
@@ -403,10 +424,15 @@ impl PaymentEscrowContract {
             panic!("Max TTL cannot be less than default TTL");
         }
         let previous = Self::get_max_ttl_ledgers(env.clone());
-        env.storage().instance().set(&DataKey::MaxTtlLedgers, &value);
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxTtlLedgers, &value);
         env.events().publish(
             ("CONFIG", "max_ttl"),
-            LimitUpdatedEvent { previous, new: value },
+            LimitUpdatedEvent {
+                previous,
+                new: value,
+            },
         );
     }
 
@@ -428,13 +454,37 @@ impl PaymentEscrowContract {
             .set(&DataKey::DefaultTtlLedgers, &value);
         env.events().publish(
             ("CONFIG", "default_ttl"),
-            LimitUpdatedEvent { previous, new: value },
+            LimitUpdatedEvent {
+                previous,
+                new: value,
+            },
         );
     }
 
     /// Return the registry contract address if one is configured.
     pub fn get_registry(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::RegistryContract)
+    }
+
+    /// Deposit funds into escrow using the configured default TTL.
+    pub fn deposit_with_default_ttl(
+        env: Env,
+        customer: Address,
+        payment_id: BytesN<32>,
+        merchant: Address,
+        amount: i128,
+        asset_type: AssetType,
+    ) -> BytesN<32> {
+        let ttl_ledgers = Self::get_default_ttl_ledgers(env.clone());
+        Self::deposit(
+            env,
+            customer,
+            payment_id,
+            merchant,
+            amount,
+            ttl_ledgers,
+            asset_type,
+        )
     }
 
     pub fn deposit(
@@ -507,7 +557,7 @@ impl PaymentEscrowContract {
             expiry,
             dispute_window_end,
             dispute_reason: None,
-            asset_type,
+            asset_type: asset_type.clone(),
         };
 
         env.storage().persistent().set(&key, &payment);
@@ -515,7 +565,9 @@ impl PaymentEscrowContract {
         // payment's own expiry window.  Without this call the network can
         // archive the entry before `release` or `resolve_dispute` is invoked,
         // locking funds with no readable payment record.
-        env.storage().persistent().extend_ttl(&key, ttl_ledgers, ttl_ledgers);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, ttl_ledgers, ttl_ledgers);
 
         env.events().publish(
             ("ESCROW", "deposit"),
@@ -525,6 +577,7 @@ impl PaymentEscrowContract {
                 merchant,
                 amount,
                 expiry,
+                asset_type,
             },
         );
 
@@ -586,20 +639,17 @@ impl PaymentEscrowContract {
             payment.status = PaymentStatus::Released;
         }
         let key = DataKey::Payment(payment_id.clone());
-        env.storage()
-            .persistent()
-            .set(&key, &payment);
+        env.storage().persistent().set(&key, &payment);
         // Refresh the storage TTL on each partial release so the entry stays
         // accessible until the payment is fully settled or expired.
         let ledgers_until_expiry = payment.expiry.saturating_sub(env.ledger().sequence());
-        env.storage().persistent().extend_ttl(&key, ledgers_until_expiry, ledgers_until_expiry);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, ledgers_until_expiry, ledgers_until_expiry);
 
         env.events().publish(
             ("ESCROW", "release"),
-            EscrowStateEvent {
-                payment_id,
-                amount,
-            },
+            EscrowStateEvent { payment_id, amount },
         );
     }
 
@@ -688,9 +738,7 @@ impl PaymentEscrowContract {
         payment.status = PaymentStatus::Disputed;
         payment.dispute_reason = Some(_reason.clone());
         let key = DataKey::Payment(payment_id.clone());
-        env.storage()
-            .persistent()
-            .set(&key, &payment);
+        env.storage().persistent().set(&key, &payment);
         // Extend the storage TTL when a dispute is opened: disputed payments
         // can outlive their `expiry` (resolution is unbounded), so we use the
         // maximum configured TTL to keep the entry readable.
@@ -699,7 +747,9 @@ impl PaymentEscrowContract {
             .instance()
             .get::<DataKey, u32>(&DataKey::MaxTtlLedgers)
             .unwrap_or(DEFAULT_MAX_TTL_LEDGERS);
-        env.storage().persistent().extend_ttl(&key, max_ttl, max_ttl);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, max_ttl, max_ttl);
 
         env.events().publish(
             ("ESCROW", "dispute"),
@@ -901,11 +951,8 @@ impl PaymentEscrowContract {
         Self::require_emergency_signer(&env, &signer_two);
 
         let current_ledger = env.ledger().sequence();
-        let last_drain_ledger: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::EmergencyLastDrainLedger)
-            .unwrap_or(0);
+        let last_drain_key = DataKey::EmergencyLastDrainLedgerByAsset(asset_type.clone());
+        let last_drain_ledger: u32 = env.storage().instance().get(&last_drain_key).unwrap_or(0);
         let cooldown_ledgers: u32 = env
             .storage()
             .instance()
@@ -933,13 +980,15 @@ impl PaymentEscrowContract {
         token_client.transfer(&contract_address, &treasury, &amount);
         env.storage()
             .instance()
-            .set(&DataKey::EmergencyLastDrainLedger, &current_ledger);
-        env.storage()
-            .instance()
-            .set(&DataKey::IsPaused, &true);
+            .set(&last_drain_key, &current_ledger);
+        env.storage().instance().set(&DataKey::IsPaused, &true);
         env.events().publish(
             ("ESCROW", "emergency_drain"),
-            EmergencyDrainEvent { amount, caller, asset_type },
+            EmergencyDrainEvent {
+                amount,
+                caller,
+                asset_type,
+            },
         );
 
         amount
@@ -1104,10 +1153,18 @@ impl PaymentEscrowContract {
     /// SAC reverting, etc.) every settlement call for payments in that asset fails
     /// atomically and the payment record is left unchanged. See the "Stuck payment
     /// recovery" section of `EMERGENCY_RUNBOOK.md` for the operator procedure.
-    fn transfer_from_contract(env: &Env, recipient: &Address, amount: i128, asset_type: &AssetType) {
+    fn transfer_from_contract(
+        env: &Env,
+        recipient: &Address,
+        amount: i128,
+        asset_type: &AssetType,
+    ) {
         let token_addr = Self::token_address(env, asset_type);
-        token::Client::new(env, &token_addr)
-            .transfer(&env.current_contract_address(), recipient, &amount);
+        token::Client::new(env, &token_addr).transfer(
+            &env.current_contract_address(),
+            recipient,
+            &amount,
+        );
     }
 
     fn require_emergency_quorum(
