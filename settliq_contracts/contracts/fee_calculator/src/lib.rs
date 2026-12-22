@@ -15,6 +15,9 @@ const BPS_DENOMINATOR: i128 = 10_000;
 /// i.e. $10.00 equivalent). Prevents an accidental typo from clamping the fee
 /// to the full payment amount and confiscating merchant proceeds.
 const MAX_MIN_FEE_STROOPS: i128 = 100_000_000;
+/// Maximum number of fee tiers allowed in a schedule. Bounds encoded size and
+/// per-call tier-selection cost for operator-configured tier vectors.
+const MAX_FEE_TIERS: u32 = 32;
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
@@ -125,7 +128,9 @@ impl FeeCalculatorContract {
         Self::validate_tiers(&tiers);
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::FeeTiers, &tiers);
-        env.storage().instance().set(&DataKey::MinFeeStroops, &0i128);
+        env.storage()
+            .instance()
+            .set(&DataKey::MinFeeStroops, &0i128);
     }
 
     pub fn get_admin(env: Env) -> Address {
@@ -145,10 +150,7 @@ impl FeeCalculatorContract {
 
         env.events().publish(
             ("FEE_CALC", "admin_transferred"),
-            AdminTransferredEvent {
-                caller,
-                new_admin,
-            },
+            AdminTransferredEvent { caller, new_admin },
         );
     }
 
@@ -228,13 +230,10 @@ impl FeeCalculatorContract {
             .expect("tiers not initialized")
     }
 
-    /// Computes the fee for a settlement and records its volume.
-    ///
-    /// `settlement_ref` is a stable identifier for the settlement. Volume is
-    /// added at most once per reference: a retry with an already-processed
-    /// reference does not change volume and emits no duplicate event, but
-    /// still returns the fee breakdown against the current volume. Distinct
-    /// references each add their own volume.
+    pub fn get_max_fee_tiers(_env: Env) -> u32 {
+        MAX_FEE_TIERS
+    }
+
     pub fn calculate_fee(
         env: Env,
         caller: Address,
@@ -354,10 +353,8 @@ impl FeeCalculatorContract {
     }
 
     fn require_authorized_caller(env: &Env, caller: &Address) {
-        let settlement_caller: Option<Address> = env
-            .storage()
-            .instance()
-            .get(&DataKey::SettlementCaller);
+        let settlement_caller: Option<Address> =
+            env.storage().instance().get(&DataKey::SettlementCaller);
         match settlement_caller {
             Some(authorized) => {
                 if &authorized != caller {
@@ -371,6 +368,9 @@ impl FeeCalculatorContract {
     fn validate_tiers(tiers: &Vec<FeeTier>) {
         if tiers.is_empty() {
             panic!("tiers must not be empty");
+        }
+        if tiers.len() > MAX_FEE_TIERS {
+            panic!("too many fee tiers");
         }
         let mut prev_threshold: i128 = -1;
         for tier in tiers.iter() {
@@ -405,24 +405,6 @@ impl FeeCalculatorContract {
         selected
     }
 
-    /// Builds an empty bucket ring anchored at `current_ledger`.
-    fn empty_volume(env: &Env, current_ledger: u32) -> MerchantVolume {
-        let mut buckets: Vec<i128> = Vec::new(env);
-        let mut bucket_ledgers: Vec<u32> = Vec::new(env);
-        let mut i: u32 = 0;
-        while i < VOLUME_BUCKETS {
-            buckets.push_back(0i128);
-            bucket_ledgers.push_back(current_ledger);
-            i += 1;
-        }
-        MerchantVolume {
-            window_start_ledger: current_ledger,
-            volume_usdc: 0,
-            buckets,
-            bucket_ledgers,
-        }
-    }
-
     /// Returns the merchant's current trailing 30-day volume without mutating
     /// storage. Stale buckets are ignored (treated as expired) but not cleared.
     fn current_volume(env: &Env, merchant: &Address) -> i128 {
@@ -443,7 +425,7 @@ impl FeeCalculatorContract {
 
         let mut data: MerchantVolume = match env.storage().persistent().get(&key) {
             Some(d) => d,
-            None => Self::empty_volume(env, current_ledger),
+            None => MerchantVolume::new(env, current_ledger),
         };
 
         // Expire buckets that have fallen outside the trailing 30-day window.
