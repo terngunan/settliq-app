@@ -5,26 +5,63 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Merchant, MerchantStatus } from '../../merchants/entities/merchant.entity';
+import { getJwtConfig, JwtScopeConfig } from '../jwt.config';
+
+export interface JwtPayload {
+  sub: string;
+  email: string;
+  role: string;
+  iss?: string;
+  aud?: string | string[];
+}
+
+function matchesAudience(
+  tokenAud: string | string[] | undefined,
+  expectedAud: string,
+): boolean {
+  if (typeof tokenAud === 'string') return tokenAud === expectedAud;
+  if (Array.isArray(tokenAud)) return tokenAud.includes(expectedAud);
+  return false;
+}
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
+  private readonly jwtConfig: JwtScopeConfig;
+
   constructor(
     config: ConfigService,
     @InjectRepository(Merchant)
     private readonly merchantsRepo: Repository<Merchant>,
   ) {
-    const secret = config.get<string>('JWT_SECRET');
-    if (!secret) {
-      throw new Error('JWT_SECRET environment variable is not set. Refusing to start with an insecure fallback.');
-    }
+    const jwtConfig = getJwtConfig(config);
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: secret,
+      secretOrKey: jwtConfig.secret,
+      ...(jwtConfig.allowLegacyUnscopedTokens
+        ? {}
+        : {
+            issuer: jwtConfig.issuer,
+            audience: jwtConfig.audience,
+          }),
     });
+    this.jwtConfig = jwtConfig;
   }
 
-  async validate(payload: { sub: string; email: string; role: string }) {
+  async validate(payload: JwtPayload) {
+    if (this.jwtConfig.allowLegacyUnscopedTokens) {
+      const hasScopeClaims =
+        payload.iss !== undefined || payload.aud !== undefined;
+      if (hasScopeClaims) {
+        if (payload.iss !== this.jwtConfig.issuer) {
+          throw new UnauthorizedException('Invalid token issuer');
+        }
+        if (!matchesAudience(payload.aud, this.jwtConfig.audience)) {
+          throw new UnauthorizedException('Invalid token audience');
+        }
+      }
+    }
+
     const merchant = await this.merchantsRepo.findOne({ where: { id: payload.sub } });
     if (!merchant) throw new UnauthorizedException('Merchant not found');
 

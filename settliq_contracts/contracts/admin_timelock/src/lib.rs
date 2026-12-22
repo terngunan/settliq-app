@@ -26,17 +26,17 @@
 mod test;
 
 use soroban_sdk::{
-    contract, contractimpl, contracttype, Address, Bytes, BytesN, Env, String, Vec,
+    contract, contractimpl, contracttype, xdr::ToXdr, Address, Bytes, BytesN, Env, String, Vec,
 };
 
 const MIN_DELAY_LEDGERS: u32 = 17_280;
 const MAX_DELAY_LEDGERS: u32 = 52_560_000; // ~10 years at 5 s/ledger
-// ~14 days at 5 s/ledger (14 * 24 * 60 * 60 / 5 = 241_920).
-// A pending change that is not applied within this window after its
-// execute_after ledger is considered stale and must be re-scheduled.
+                                           // ~14 days at 5 s/ledger (14 * 24 * 60 * 60 / 5 = 241_920).
+                                           // A pending change that is not applied within this window after its
+                                           // execute_after ledger is considered stale and must be re-scheduled.
 const GRACE_PERIOD_LEDGERS: u32 = 241_920;
-const MAX_PARAM_LEN: usize = 256;
-const MAX_VALUE_LEN: usize = 4096;
+const MAX_PARAM_LEN: u32 = 256;
+const MAX_VALUE_LEN: u32 = 4096;
 // Upper bound on the instance-stored pending index. schedule_change panics once
 // this many changes are pending; apply_change / cancel_change free a slot.
 // Existing pending IDs are never evicted.
@@ -62,11 +62,21 @@ pub struct ScheduledChange {
     pub status: ChangeStatus,
 }
 
+/// Active pending admin rotation proposal with its monotonic proposal identity.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingAdminRotation {
+    pub proposal_id: u64,
+    pub pending_admin: Address,
+    pub execute_after: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
     Admin,
     Counter,
+    RotationCounter,
     Change(BytesN<32>),
     PendingList,
     /// Pending admin address proposed via `propose_rotate_admin`, together with
@@ -75,6 +85,8 @@ pub enum DataKey {
     PendingAdmin,
     /// The earliest ledger at which the pending admin rotation may be accepted.
     PendingAdminExecuteAfter,
+    /// Monotonic proposal identifier for the active pending admin rotation.
+    PendingAdminProposalId,
 }
 
 // ---------------------------------------------------------------------------
@@ -115,13 +127,25 @@ struct AdminRotatedEvent {
 
 #[contracttype]
 struct AdminRotationProposedEvent {
+    proposal_id: u64,
     current_admin: Address,
     pending_admin: Address,
     execute_after: u32,
 }
 
 #[contracttype]
+struct AdminRotationSupersededEvent {
+    superseded_proposal_id: u64,
+    superseded_admin: Address,
+    superseded_execute_after: u32,
+    new_proposal_id: u64,
+    new_pending_admin: Address,
+    new_execute_after: u32,
+}
+
+#[contracttype]
 struct AdminRotationCancelledEvent {
+    proposal_id: u64,
     pending_admin: Address,
 }
 
@@ -144,15 +168,13 @@ impl AdminTimelockContract {
 
     /// Propose a two-step, timelocked admin rotation.
     ///
-    /// The current admin authorizes the proposal. The pending admin and the
-    /// earliest ledger at which the rotation may be accepted are stored; the
+    /// The current admin authorizes the proposal. The pending admin, its
+    /// earliest acceptance ledger, and a monotonic proposal ID are stored; the
     /// new admin must then call `accept_rotate_admin` after the delay elapses.
-    pub fn propose_rotate_admin(
-        env: Env,
-        caller: Address,
-        new_admin: Address,
-        delay_ledgers: u32,
-    ) {
+    /// If a prior proposal is still pending, it is superseded, an explicit
+    /// `admin_rotation_superseded` event is emitted, and only the latest
+    /// proposal remains acceptable.
+    pub fn propose_rotate_admin(env: Env, caller: Address, new_admin: Address, delay_ledgers: u32) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
         Self::validate_delay(delay_ledgers);
@@ -160,16 +182,58 @@ impl AdminTimelockContract {
         let now = env.ledger().sequence();
         let execute_after = now.saturating_add(delay_ledgers);
 
+        let rotation_counter: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::RotationCounter)
+            .unwrap_or(0);
+        let new_proposal_id = rotation_counter + 1;
+        env.storage()
+            .instance()
+            .set(&DataKey::RotationCounter, &new_proposal_id);
+
+        if let Some(superseded_admin) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Address>(&DataKey::PendingAdmin)
+        {
+            let superseded_execute_after: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::PendingAdminExecuteAfter)
+                .unwrap_or(0);
+            let superseded_proposal_id: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::PendingAdminProposalId)
+                .unwrap_or(0);
+            env.events().publish(
+                ("TIMELOCK", "admin_rotation_superseded"),
+                AdminRotationSupersededEvent {
+                    superseded_proposal_id,
+                    superseded_admin,
+                    superseded_execute_after,
+                    new_proposal_id,
+                    new_pending_admin: new_admin.clone(),
+                    new_execute_after: execute_after,
+                },
+            );
+        }
+
         env.storage()
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
         env.storage()
             .instance()
             .set(&DataKey::PendingAdminExecuteAfter, &execute_after);
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdminProposalId, &new_proposal_id);
 
         env.events().publish(
             ("TIMELOCK", "admin_rotation_proposed"),
             AdminRotationProposedEvent {
+                proposal_id: new_proposal_id,
                 current_admin: caller,
                 pending_admin: new_admin,
                 execute_after,
@@ -206,6 +270,9 @@ impl AdminTimelockContract {
         env.storage()
             .instance()
             .remove(&DataKey::PendingAdminExecuteAfter);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingAdminProposalId);
 
         env.events().publish(
             ("TIMELOCK", "admin_rotated"),
@@ -251,6 +318,7 @@ impl AdminTimelockContract {
             .set(&DataKey::Counter, &new_counter);
 
         let mut seed = Bytes::new(&env);
+        seed.append(&env.current_contract_address().to_xdr(&env));
         seed.extend_from_array(&new_counter.to_be_bytes());
         let change_id: BytesN<32> = env.crypto().sha256(&seed).into();
 
@@ -375,15 +443,26 @@ impl AdminTimelockContract {
             .instance()
             .get(&DataKey::PendingAdmin)
             .expect("No pending admin rotation");
+        let proposal_id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdminProposalId)
+            .unwrap_or(0);
 
         env.storage().instance().remove(&DataKey::PendingAdmin);
         env.storage()
             .instance()
             .remove(&DataKey::PendingAdminExecuteAfter);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingAdminProposalId);
 
         env.events().publish(
             ("TIMELOCK", "admin_rotation_cancelled"),
-            AdminRotationCancelledEvent { pending_admin },
+            AdminRotationCancelledEvent {
+                proposal_id,
+                pending_admin,
+            },
         );
     }
 
@@ -430,6 +509,26 @@ impl AdminTimelockContract {
 
     pub fn get_pending_admin(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Return the active pending admin rotation proposal (ID, pending address,
+    /// and earliest acceptance ledger), or `None` if no rotation is pending.
+    pub fn get_pending_admin_rotation(env: Env) -> Option<PendingAdminRotation> {
+        let pending_admin: Address = env.storage().instance().get(&DataKey::PendingAdmin)?;
+        let execute_after: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdminExecuteAfter)?;
+        let proposal_id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdminProposalId)
+            .unwrap_or(0);
+        Some(PendingAdminRotation {
+            proposal_id,
+            pending_admin,
+            execute_after,
+        })
     }
 }
 

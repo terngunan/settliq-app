@@ -14,6 +14,7 @@ import { Merchant } from '../merchants/entities/merchant.entity';
 import { MerchantApiKeyController } from '../merchants/merchant-api-key.controller';
 import { RefreshToken } from './refresh-token.entity';
 import { RefreshTokenCleanupService } from './refresh-token-cleanup.service';
+import { getJwtConfig } from './jwt.config';
 
 @Global()
 @Module({
@@ -23,13 +24,11 @@ import { RefreshTokenCleanupService } from './refresh-token-cleanup.service';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: (config: ConfigService) => {
-        const secret = config.get<string>('JWT_SECRET');
-        if (!secret) {
-          throw new Error('JWT_SECRET environment variable is not set. Refusing to start with an insecure fallback.');
-        }
+        const { secret, issuer, audience, expiresIn } = getJwtConfig(config);
         return {
           secret,
-          signOptions: { expiresIn: config.get<string>('JWT_EXPIRES_IN', '7d') },
+          signOptions: { expiresIn, issuer, audience },
+          verifyOptions: { issuer, audience },
         };
       },
       inject: [ConfigService],
